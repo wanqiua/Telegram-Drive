@@ -100,7 +100,7 @@ test('disconnected folder changes preserve the list and can be retried after rec
   await page.reload();
   await expect(folder('Photos')).toBeVisible();
   await expect(folder('Documents')).toHaveCount(0);
-  await expect(page.getByText('Disconnected from Telegram', { exact: true })).toBeVisible();
+  await expect(page.getByRole('img', { name: 'Disconnected from Telegram', exact: true })).toBeVisible();
   await page.evaluate(() => {
     sessionStorage.setItem('fixture-telegram-folders-101', JSON.stringify([{ id: 9, name: 'Photos from another device' }]));
     (window as any).__desktopTest.folderServiceOnline = true;
@@ -245,6 +245,12 @@ test('keyboard folder navigation and grid image controls remain usable when drag
   await page.getByRole('button', { name: 'Switch to Grid', exact: true }).click();
   const card = page.getByRole('group', { name: 'Holiday folder photo.jpg', exact: true });
   await expect(card).toBeEnabled();
+  await card.click();
+  await expect(page.getByText('1 file selected', { exact: true })).toBeVisible();
+  await card.press('Enter');
+  await expect(page.getByRole('button', { name: 'Close preview', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button', { name: 'Close preview', exact: true })).toHaveCount(0);
   await card.dblclick();
   await expect(page.getByRole('img', { name: 'Holiday folder photo.jpg', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Zoom in', exact: true }).click();

@@ -57,5 +57,5 @@ test('startup stays still while saved preferences are loading and retains the or
   await openSettings(page);
   await expect(page.getByRole('switch', { name: 'Performance Mode', exact: true })).toHaveAttribute('aria-checked', 'true');
   await page.keyboard.press('Escape');
-  await expect(page.locator('aside img[src="/logo.svg"]')).toBeVisible();
+  await expect(page.locator('.desktop-rail').getByRole('button', { name: 'Recents', exact: true })).toBeVisible();
 });

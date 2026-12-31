@@ -1,10 +1,11 @@
-import { createContext, lazy, Suspense, useContext, useState, ReactNode, useRef } from 'react';
+import { createContext, lazy, Suspense, useCallback, useContext, useState, ReactNode, useRef } from 'react';
 import { triggerHaptic } from '../services/feedback';
 import type { DownloadCollisionPolicy } from '../types/transfers';
 
 export interface ConfirmOptions {
     title: string;
     message: string;
+    fileNames?: string[];
     confirmText?: string;
     cancelText?: string;
     variant?: 'danger' | 'info';
@@ -23,6 +24,7 @@ export interface SecretPromptOptions {
 
 interface ConfirmContextType {
     confirm: (options: ConfirmOptions) => Promise<boolean>;
+    dismissFileConfirmation: () => void;
     chooseDownloadCollision: () => Promise<DownloadCollisionPolicy | null>;
     /** Resolves with the entered secret, or null when the request is dismissed. */
     promptSecret: (options: SecretPromptOptions) => Promise<string | null>;
@@ -35,7 +37,16 @@ const ConfirmContext = createContext<ConfirmContextType | undefined>(undefined);
 export function ConfirmProvider({ children }: { children: ReactNode }) {
     const [isOpen, setIsOpen] = useState(false);
     const [options, setOptions] = useState<ConfirmOptions>({ title: '', message: '' });
-    const [resolveRef, setResolveRef] = useState<((value: boolean) => void) | null>(null);
+    const pendingConfirm = useRef<{ resolve: (value: boolean) => void; listsFiles: boolean } | null>(null);
+    const finishConfirm = useCallback((value: boolean) => {
+        setIsOpen(false);
+        setOptions({ title: '', message: '' });
+        pendingConfirm.current?.resolve(value);
+        pendingConfirm.current = null;
+    }, []);
+    const dismissFileConfirmation = useCallback(() => {
+        if (pendingConfirm.current?.listsFiles) finishConfirm(false);
+    }, [finishConfirm]);
     const [collisionOpen, setCollisionOpen] = useState(false);
     const collisionResolve = useRef<((value: DownloadCollisionPolicy | null) => void) | null>(null);
     const finishCollision = (value: DownloadCollisionPolicy | null) => {
@@ -64,27 +75,26 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
     };
 
     const confirm = (opts: ConfirmOptions) => {
+        pendingConfirm.current?.resolve(false);
         if (opts.variant === 'danger') triggerHaptic('warning');
         setOptions(opts);
         setIsOpen(true);
         return new Promise<boolean>((resolve) => {
-            setResolveRef(() => resolve);
+            pendingConfirm.current = { resolve, listsFiles: Boolean(opts.fileNames) };
         });
     };
 
     const handleConfirm = () => {
         triggerHaptic(options.variant === 'danger' ? 'warning' : 'success');
-        setIsOpen(false);
-        if (resolveRef) resolveRef(true);
+        finishConfirm(true);
     };
 
     const handleCancel = () => {
-        setIsOpen(false);
-        if (resolveRef) resolveRef(false);
+        finishConfirm(false);
     };
 
     return (
-        <ConfirmContext.Provider value={{ confirm, chooseDownloadCollision, promptSecret }}>
+        <ConfirmContext.Provider value={{ confirm, dismissFileConfirmation, chooseDownloadCollision, promptSecret }}>
             {children}
             {(isOpen || collisionOpen || secretOptions) && <Suspense fallback={null}>
                 <ConfirmationDialogs isOpen={isOpen} collisionOpen={collisionOpen} options={options}

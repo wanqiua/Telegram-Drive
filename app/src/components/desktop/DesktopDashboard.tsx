@@ -1,6 +1,8 @@
 import { sanitizeDisplayName } from '../../utils/displayName';
 import { clearImageMemoryCaches } from '../../services/imagePreviewCache';
-import { renameKind, sourceFolder } from '../../services/fileIdentity';
+import { isWindowsPlatform } from '../../utils/platform';
+import { useConfirm } from '../../context/ConfirmContext';
+import { fileLocationKey, renameKind, sourceFolder } from '../../services/fileIdentity';
 import { lazy, useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
 import { ORGANIZE_FILES_EVENT } from '../../services/workspace';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -140,7 +142,9 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
     const setViewMode = (mode: 'grid' | 'list') => updateSetting('viewMode', mode);
 
     const [previewFile, setPreviewFile] = useState<TelegramFile | null>(null);
-    const [selectedIds, setSelectedIds] = useState<number[]>([]);
+    const windows = isWindowsPlatform();
+    const { dismissFileConfirmation } = useConfirm();
+    const [selectedIds, setSelectedIds] = useState<string[]>([]);
     const [moveRequest, setMoveRequest] = useState<{ ownerId: string; files: TelegramFile[] } | null>(null);
     const showMoveModal = moveRequest?.ownerId === accountId;
     const [showSettings, setShowSettings] = useState(false);
@@ -189,6 +193,7 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
         let stop: (() => void) | undefined;
         void listen('vault-locked', () => {
             if (disposed) return;
+            dismissFileConfirmation();
             fileLoadScopeRef.current.generation++;
             fileLoadSequenceRef.current++;
             const keepPlain = (file: TelegramFile | null) => file?.encryption_state === 'encrypted_unlocked' ? null : file;
@@ -209,7 +214,7 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
             });
         }).then(unlisten => { if (disposed) unlisten(); else stop = unlisten; });
         return () => { disposed = true; stop?.(); };
-    }, [queryClient]);
+    }, [dismissFileConfirmation, queryClient]);
     const [cardScale, setCardScale] = useState(1.0);
     const sortField: SortField = settings.fileSortField;
     const sortDirection: SortDirection = settings.fileSortDirection;
@@ -349,7 +354,19 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
     }, [allFiles, searchResults, searchTerm, searchFilters]);
     const isCrossFolderView = activeSmartView !== null
         || searchFilters.scope === 'all';
-    useEffect(() => { if (isCrossFolderView) setSelectedIds([]); }, [isCrossFolderView]);
+    const selectionDisabled = isCrossFolderView && !(windows && activeSmartView === 'recents' && searchFilters.scope !== 'all');
+    const selectionKey = useCallback((file: TelegramFile) => fileLocationKey(file, activeFolderId), [activeFolderId]);
+    const selectedFiles = useMemo(() => {
+        const keys = new Set(selectedIds);
+        return displayedFiles.filter(file => keys.has(selectionKey(file)));
+    }, [displayedFiles, selectedIds, selectionKey]);
+    useEffect(() => {
+        if (selectionDisabled) setSelectedIds([]);
+    }, [selectionDisabled]);
+    useEffect(() => {
+        const visibleKeys = new Set(displayedFiles.map(selectionKey));
+        setSelectedIds(current => current.every(key => visibleKeys.has(key)) ? current : current.filter(key => visibleKeys.has(key)));
+    }, [displayedFiles, selectionKey]);
 
     const handleManualSync = useCallback(async () => {
         await handleSyncFolders();
@@ -429,20 +446,20 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
         handleDelete, handleBulkDelete, handleBulkDownload,
         handleMoveFiles, handleRenameFile: renameOwnedFile, handleDownloadFolder
 
-    } = useFileOperations(activeFolderId, selectedIds, setSelectedIds, displayedFiles, queueBulkDownload, accountId);
+    } = useFileOperations(activeFolderId, selectedIds, setSelectedIds, displayedFiles, queueBulkDownload, accountId, selectionKey);
 
     const handleBulkShare = useCallback(() => createBulkShares(
-        displayedFiles.filter(file => selectedIds.includes(file.id) && file.type !== 'folder'),
+        selectedFiles.filter(file => file.type !== 'folder'),
         () => setSelectedIds([]),
-    ), [createBulkShares, displayedFiles, selectedIds]);
+    ), [createBulkShares, selectedFiles]);
 
     const handleSelectAll = useCallback(() => {
-        if (isCrossFolderView) {
+        if (selectionDisabled) {
             toast.info('Open a folder to select multiple files safely.');
             return;
         }
-        setSelectedIds(displayedFiles.map(f => f.id));
-    }, [displayedFiles, isCrossFolderView]);
+        setSelectedIds([...new Set(displayedFiles.map(selectionKey))]);
+    }, [displayedFiles, selectionDisabled, selectionKey]);
 
     const handleKeyboardDelete = useCallback(() => {
         if (selectedIds.length > 0) {
@@ -453,12 +470,12 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
     const handleEscape = useCallback(() => {
         lastClickedIndexRef.current = -1;
         setSelectedIds([]);
-        setSearchTerm("");
+        if (!windows || !selectedIds.length) setSearchTerm("");
         setPreviewFile(null);
         setPlayingFile(null);
         setPdfFile(null);
         setArchiveViewFile(null);
-    }, []);
+    }, [selectedIds.length, windows]);
 
     const handleFocusSearch = useCallback(() => {
         const searchInput = document.querySelector('input[data-file-search]') as HTMLInputElement;
@@ -470,22 +487,24 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
 
     const handleEnter = useCallback(() => {
         if (selectedIds.length === 1) {
-            const selected = displayedFiles.find(f => f.id === selectedIds[0]);
+            const selected = selectedFiles[0];
             if (selected) {
                 if (selected.type === 'folder') {
+                    setActiveSmartView(null);
                     setActiveFolderId(selected.id);
                 } else {
                     handlePreview(selected, displayedFiles);
                 }
             }
         }
-    }, [selectedIds, displayedFiles, setActiveFolderId]);
+    }, [selectedIds.length, selectedFiles, displayedFiles, setActiveFolderId]);
 
 
     useLayoutEffect(() => {
         lastClickedIndexRef.current = -1;
         setSelectedIds([]);
         setMoveRequest(null);
+        dismissFileConfirmation();
         setSearchTerm("");
         setPreviewFile(null);
         setPlayingFile(null);
@@ -493,7 +512,7 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
         setPreviewContextFiles([]);
         setPreviewContextIndex(-1);
         setArchiveViewFile(null);
-    }, [accountId, activeFolderId, activeSmartView]);
+    }, [accountId, activeFolderId, activeSmartView, dismissFileConfirmation]);
 
 
     const lastClickedIndexRef = useRef<number>(-1);
@@ -506,7 +525,7 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
     const handleFileClick = (e: React.MouseEvent, file: TelegramFile, orderedFiles: TelegramFile[] = []) => {
         e.stopPropagation();
         const filesSource = orderedFiles.length > 0 ? orderedFiles : displayedFiles;
-        if (isCrossFolderView) {
+        if (selectionDisabled || (file.type === 'folder' && !e.shiftKey && !e.ctrlKey && !e.metaKey && windows)) {
             clearSelection();
             if (file.type === 'folder') {
                 setActiveSmartView(null);
@@ -517,14 +536,14 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
             return;
         }
 
-        const id = file.id;
+        const id = selectionKey(file);
         const currentIndex = filesSource.findIndex(candidate => sameFile(candidate, file));
 
         if (e.shiftKey && lastClickedIndexRef.current >= 0) {
             // Shift+Click: range select from last clicked to current
             const start = Math.min(lastClickedIndexRef.current, currentIndex);
             const end = Math.max(lastClickedIndexRef.current, currentIndex);
-            const rangeIds = filesSource.slice(start, end + 1).map(f => f.id);
+            const rangeIds = filesSource.slice(start, end + 1).map(selectionKey);
             setSelectedIds(rangeIds);
         } else if (e.metaKey || e.ctrlKey) {
             // Ctrl/Cmd+Click: toggle individual file
@@ -537,9 +556,10 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
         }
     }
 
-    const handleToggleSelection = useCallback((id: number) => {
+    const handleToggleSelection = useCallback((file: TelegramFile) => {
+        const id = selectionKey(file);
         setSelectedIds(ids => ids.includes(id) ? ids.filter(i => i !== id) : [...ids, id]);
-    }, []);
+    }, [selectionKey]);
 
     const handleFileMove = useCallback((file: TelegramFile) => {
         if (!accountId || !captureMutationScope()()) return;
@@ -548,10 +568,9 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
 
     const handleOpenBulkMove = useCallback(() => {
         if (!accountId || !captureMutationScope()()) return;
-        const files = displayedFiles.filter(file => selectedIds.includes(file.id))
-            .map(file => ({ ...file, folder_id: sourceFolder(file, activeFolderId) }));
+        const files = selectedFiles.map(file => ({ ...file, folder_id: sourceFolder(file, activeFolderId) }));
         if (files.length && files.length === selectedIds.length) setMoveRequest({ ownerId: accountId, files });
-    }, [accountId, activeFolderId, captureMutationScope, displayedFiles, selectedIds]);
+    }, [accountId, activeFolderId, captureMutationScope, selectedFiles, selectedIds.length]);
 
     const handleRename = useCallback((file: TelegramFile) => {
         if (!accountId || !captureMutationScope()()) return;
@@ -578,12 +597,12 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
 
     const handleKeyboardRename = useCallback(() => {
         if (selectedIds.length === 1) {
-            const selected = displayedFiles.find(f => f.id === selectedIds[0]);
+            const selected = selectedFiles[0];
             if (selected && selected.type !== 'folder') {
                 handleRename(selected);
             }
         }
-    }, [selectedIds, displayedFiles, handleRename]);
+    }, [selectedIds.length, selectedFiles, handleRename]);
 
     useKeyboardShortcuts({
         onSelectAll: handleSelectAll,
@@ -981,13 +1000,11 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
                         canCopy={moveFileTarget?.is_multipart}
                         onSelect={(targetFolderId, copy) => {
                             if (moveRequest.ownerId !== accountId || !captureMutationScope()()) return;
-                            if (moveRequest.files.some(file => file.is_multipart)) setMoveRequest(null);
-                            void handleMoveFiles(moveRequest.files, targetFolderId, () => {
-                                setSelectedIds([]);
-                                setMoveRequest(current => current === moveRequest ? null : current);
-                            }, false, copy);
+                            setMoveRequest(null);
+                            void handleMoveFiles(moveRequest.files, targetFolderId, undefined, false, copy);
                         }}
                         activeFolderId={sourceFolder(moveRequest.files[0], activeFolderId)}
+                        multipleSources={moveRequest.files.some(file => sourceFolder(file, activeFolderId) !== sourceFolder(moveRequest.files[0], activeFolderId))}
                         key={`move:${moveRequest.ownerId}`}
                     /></LazyFeatureBoundary>
                 )}
@@ -1078,7 +1095,7 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
                 <TopBar
                     currentFolderName={currentViewName}
                     fileCount={displayedFiles.length}
-                    selectedIds={selectedIds}
+                    selectedIds={windows ? [] : selectedFiles.map(file => file.id)}
                     onShowMoveModal={handleOpenBulkMove}
                     onBulkDownload={handleBulkDownload}
                     onBulkDelete={handleBulkDelete}
@@ -1086,6 +1103,7 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
                     onDownloadFolder={handleDownloadFolder}
                     onClearSelection={clearSelection}
                     onUploadClick={handleManualUpload}
+                    onFolderUpload={windows && settings.zipFolders ? handleFolderUpload : undefined}
                     viewMode={viewMode}
                     setViewMode={setViewMode}
                     cardScale={cardScale}
@@ -1130,7 +1148,17 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
                     error={search.enabled ? null : error}
                     showEmptyFolder={!filteringFiles && !search.enabled}
                     viewMode={viewMode}
-                    selectedIds={selectedIds}
+                    selectedIds={isCrossFolderView ? [] : selectedFiles.map(file => file.id)}
+                    selectedKeys={selectedIds}
+                    selectionKey={selectionKey}
+                    selectionHeader={windows ? {
+                        selectAll: handleSelectAll,
+                        clear: clearSelection,
+                        download: handleBulkDownload,
+                        move: handleOpenBulkMove,
+                        share: handleBulkShare,
+                        delete: handleBulkDelete,
+                    } : undefined}
                     activeFolderId={activeFolderId}
                     onFileClick={handleFileClick}
                     onDelete={handleDelete}
@@ -1150,7 +1178,8 @@ export function Dashboard({ onLogout }: { onLogout: () => void }) {
                     onToggleFavorite={(file) => void updateActivityFlag(file, 'favorite')}
                     onTogglePinned={(file) => void updateActivityFlag(file, 'pinned')}
                     syncProgress={search.enabled ? undefined : folderSyncProgress}
-                    selectionDisabled={isCrossFolderView}
+                    selectionDisabled={selectionDisabled}
+                    disableDrag={isCrossFolderView}
                 />
             </section>
 

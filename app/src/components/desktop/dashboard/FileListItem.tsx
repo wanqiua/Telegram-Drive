@@ -15,16 +15,20 @@ import { describeFileActions } from './fileActionDescriptors';
 interface FileListItemProps {
     file: TelegramFile;
     selectedIds: number[];
+    isSelected: boolean;
+    onToggleSelection?: () => void;
     onFileClick: (e: React.MouseEvent, file: TelegramFile) => void;
+    onDoubleClick?: (e: React.MouseEvent) => void;
     handleContextMenu: (e: React.MouseEvent, file: TelegramFile) => void;
     disableDrag?: boolean;
 }
 
 export function FileListItem({
-    file, selectedIds, onFileClick, handleContextMenu, disableDrag = false
+    file, selectedIds, isSelected, onToggleSelection, onFileClick, onDoubleClick, handleContextMenu, disableDrag = false
 }: FileListItemProps) {
     const { t, i18n } = useTranslation();
     const name = sanitizeDisplayName(file.name);
+    const selectionLabel = isSelected ? t('files.clear_selection') + ' · ' + name : t('workspace.select_file', { name });
     const timestamp = Date.parse(file.created_at || '');
     const dateLabel = Number.isFinite(timestamp) ? new Date(timestamp).toLocaleDateString(i18n.resolvedLanguage, { month: 'short', day: 'numeric', year: 'numeric' }) : (file.created_at || '—');
     const { isFolder } = describeFileActions(file);
@@ -74,6 +78,7 @@ export function FileListItem({
             ref={setNodeRef}
             data-file-row
             onClick={(e) => onFileClick(e, file)}
+            onDoubleClick={onDoubleClick}
             onContextMenu={(e) => handleContextMenu(e, file)}
             style={{ opacity: isDragging ? 0.45 : undefined }}
             {...(!isFolder ? attributes : {})}
@@ -83,11 +88,17 @@ export function FileListItem({
             role="group"
             aria-label={name}
             className={`group grid h-10 cursor-pointer grid-cols-[1.75rem_minmax(0,1fr)_2rem] items-center gap-3 border-b border-app-border-subtle px-3 transition-colors hover:bg-app-hover sm:grid-cols-[1.75rem_minmax(0,2fr)_6rem_8rem_2rem]
-                ${selectedIds.includes(file.id) ? 'bg-app-selected' : ''}
+                ${isSelected ? 'bg-app-selected' : ''}
                 ${isFileDragOver ? 'bg-app-selected ring-2 ring-inset ring-app-accent' : ''}
             `}
         >
-            <div className="flex justify-center">
+            <div className="relative flex justify-center">
+                {onToggleSelection && <button type="button" aria-label={selectionLabel} aria-pressed={isSelected}
+                    onClick={event => { event.stopPropagation(); onToggleSelection(); }}
+                    className={`absolute inset-0 z-10 m-auto flex h-5 w-5 items-center justify-center rounded border
+                        ${isSelected ? 'border-app-accent bg-app-accent text-app-accent-contrast' : 'border-app-border bg-app-surface-raised opacity-0 group-hover:opacity-100 focus-visible:opacity-100'}`}>
+                    {isSelected && <Check className="h-3.5 w-3.5" aria-hidden="true" />}
+                </button>}
                 {isFolder ? <Folder className="h-4 w-4 text-app-accent" /> : <FileTypeIcon filename={file.name} className="h-4 w-4" />}
             </div>
             <div className="min-w-0 truncate text-ui font-medium text-app-text">

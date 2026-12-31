@@ -45,6 +45,10 @@ export async function desktopFixture(page: Page, options: {
   encryptionReady?: boolean;
   vaultState?: 'none' | 'locked' | 'unlocked';
   transfers?: Array<Record<string, unknown>>;
+  recentsFiles?: Array<{ id: number; folder_id: number | null; name: string; ownerId?: string }>;
+  recentsFolders?: Array<{ id: number; name: string }>;
+  holdFirstMove?: boolean;
+  failFirstMoveFrom?: number;
   workspaceFiles?: Array<Record<string, unknown>>;
   populatedTransfers?: boolean;
   /** Controlled desktop activity snapshot for support-summary journeys. */
@@ -64,6 +68,12 @@ export async function desktopFixture(page: Page, options: {
       'settings.json': { settings: { crashReportingEnabled: false, crashReportingConsentSeen: true, driveTourSeen: true, language: 'en', viewMode: 'list', ...(options.settings ?? {}) }, supporter_activation: 'preserve-existing-license' },
     };
     const persist = () => localStorage.setItem('desktop-e2e-stores', JSON.stringify(stores));
+    const recents = options.recentsFiles?.map(row => ({ type: 'file' as const, size: 100, ownerId: '101', ...row }));
+    const recentsFor = (ownerId: string) => recents?.filter(row => row.ownerId === ownerId);
+    let failedMove = false;
+    let holdMove = options.holdFirstMove;
+    let releaseMove: (() => void) | undefined;
+    const moveGate = new Promise<void>(resolve => { releaseMove = resolve; });
     const searchAttempts = new Set<number>();
     const callbacks = new Map<number, (value: any) => void>();
     const listeners = new Map<number, { event: string; handler: number }>();
@@ -82,7 +92,7 @@ export async function desktopFixture(page: Page, options: {
     const startupHealthGate=new Promise<void>(resolve=>{releaseStartupHealth=resolve;});
     const savedTransfers = options.persistTransfersAcrossReload ? JSON.parse(sessionStorage.getItem('desktop-e2e-native-transfers') || 'null') : null;
     const state = {
-      folderServiceOnline: false, releaseStream,
+      folderServiceOnline: false, releaseStream, releaseMove,
       vaultExists:options.vaultState !== undefined && options.vaultState !== 'none',
       jobs: savedTransfers?.jobs ?? (options.transfers ?? (options.populatedTransfers ? [
         {id:'upload-active',direction:'upload',kind:'local_upload',status:'uploading',filename:'Fixture upload.bin',path:'/fixture/Fixture upload.bin'},
@@ -252,12 +262,12 @@ export async function desktopFixture(page: Page, options: {
           }
           if (options.multipleProfiles) {
             if (command === 'cmd_get_enriched_folders' || command === 'cmd_scan_folders') {
-              return state.owner === '101' ? [{ id: 9, name: 'Private A folder' }] : [];
+              return options.recentsFolders ?? (state.owner === '101' ? [{ id: 9, name: 'Private A folder' }] : []);
             }
             if (command === 'cmd_get_file_activity') {
               const owner = state.owner;
               if (accountControl.holdFilesB && owner === '202') await filesGate;
-              return [{ ...file(77, null, owner), name: owner === '101' ? 'secret-a.pdf' : 'work-b.pdf',
+              return recentsFor(owner) ?? [{ ...file(77, null, owner), name: owner === '101' ? 'secret-a.pdf' : 'work-b.pdf',
                 mime_type: 'application/pdf', file_ext: 'pdf', type: 'document' }];
             }
             if (command === 'cmd_list_profiles') return structuredClone(profiles);
@@ -299,7 +309,7 @@ export async function desktopFixture(page: Page, options: {
             sessionStorage.setItem(key, JSON.stringify(next));
             return command === 'cmd_create_folder' ? created : true;
           }
-          if (command === 'cmd_get_enriched_folders' || command === 'cmd_scan_folders') return [{ id: 9, name: 'Photos', file_count: 1 }];
+          if (command === 'cmd_get_enriched_folders' || command === 'cmd_scan_folders') return options.recentsFolders ?? [{ id: 9, name: 'Photos', file_count: 1 }];
           // Folder Sync: settings and mappings are kept by this fixture; the
           // plan a preview returns is a stand-in for the native planner.
           if (command === 'cmd_get_sync_settings') return state.sync.settings;
@@ -332,7 +342,31 @@ export async function desktopFixture(page: Page, options: {
               return;
             }
           }
-          if (command === 'cmd_get_file_activity') return [file(42, 9)];
+          if (recents && command === 'cmd_delete_file') {
+            const index = recents.findIndex(row => row.ownerId === args.ownerId && row.id === args.messageId && row.folder_id === args.folderId);
+            if (index >= 0) recents.splice(index, 1);
+            return;
+          }
+          if (recents && command === 'cmd_move_files') {
+            if (!failedMove && args.sourceFolderId === options.failFirstMoveFrom) {
+              failedMove = true;
+              throw new Error('Fixture move failed');
+            }
+            if (holdMove) {
+              holdMove = false;
+              await moveGate;
+            }
+            const rows = recentsFor(args.ownerId) ?? [];
+            for (const row of rows) {
+              if (row.folder_id === args.sourceFolderId && args.messageIds.includes(row.id)) {
+                const lastTargetId = Math.max(0, ...rows.filter(file => file.folder_id === args.targetFolderId).map(file => file.id));
+                row.id = lastTargetId + 1;
+                row.folder_id = args.targetFolderId;
+              }
+            }
+            return;
+          }
+          if (command === 'cmd_get_file_activity') return recentsFor(args.ownerId) ?? [file(42, 9)];
           if (command === 'cmd_touch_file_inventory') return state.inventoryPresent;
           if (command === 'cmd_get_files') {
             state.inventoryPresent = true;
@@ -347,7 +381,9 @@ export async function desktopFixture(page: Page, options: {
             }
             if (state.holdFiles && owner === '101') await fileGate;
             if (accountControl.holdFilesB && owner === '202') await filesGate;
-            const files = [{ ...file(42, args.folderId, owner), ...(state.inventoryName ? { name: state.inventoryName } : {}) }, ...state.extraFiles.filter((item: any) => item.ownerId === owner && item.folder_id === args.folderId)];
+            const files = recentsFor(owner)?.filter(row => row.folder_id === args.folderId)
+              .map(row => ({ ...file(row.id, row.folder_id, owner), ...row }))
+              ?? [{ ...file(42, args.folderId, owner), ...(state.inventoryName ? { name: state.inventoryName } : {}) }, ...state.extraFiles.filter((item: any) => item.ownerId === owner && item.folder_id === args.folderId)];
             if (options.extraPhoto) files.push({...file(43,args.folderId,owner),name:'Holiday second photo.jpg'});
             if (options.rejectPdfStream) files.push({ ...file(78, args.folderId, owner), name: 'Unavailable.pdf', file_ext: 'pdf', mime_type: 'application/pdf', size: 200 * 1024 * 1024, type: 'document' });
             if (options.pdfBase64) files.push({ ...file(77, args.folderId, owner), name: options.multipleProfiles ? (owner === '101' ? 'secret-a.pdf' : 'work-b.pdf') : (options.pdfName ?? 'Fixture report.pdf'), mime_type: 'application/pdf', file_ext: 'pdf', type: 'document' });

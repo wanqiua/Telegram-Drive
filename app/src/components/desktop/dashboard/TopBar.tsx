@@ -47,6 +47,7 @@ interface TopBarProps {
     onBulkShare: () => void;
     onDownloadFolder: () => void;
     onClearSelection: () => void;
+    onFolderUpload?: () => void;
     onUploadClick: () => void;
     viewMode: 'grid' | 'list';
     setViewMode: (mode: 'grid' | 'list') => void;
@@ -77,6 +78,7 @@ export function TopBar({
     onDownloadFolder,
     onClearSelection,
     onUploadClick,
+    onFolderUpload,
     viewMode,
     setViewMode,
     cardScale,
@@ -176,6 +178,7 @@ export function TopBar({
                             <MenuPanel className="absolute end-0 top-9 z-50 w-56">
                                 <MenuItem onClick={() => runMoreAction(onNewFolderClick)}><FolderPlus className={menuIcon} />{t('common.create_folder')}</MenuItem>
                                 <MenuItem onClick={() => runMoreAction(onDownloadFolder)}><HardDrive className={menuIcon} />{t('files.download_folder')}</MenuItem>
+                                {onFolderUpload && <MenuItem onClick={() => runMoreAction(onFolderUpload)}><FolderPlus className={menuIcon} />{t('common.upload_folder')}</MenuItem>}
                                 <MenuItem onClick={() => runMoreAction(onRemoteUploadClick)}><Globe className={menuIcon} />{t('files.remote_upload')}</MenuItem>
                                 <MenuItem onClick={() => runMoreAction(toggleTheme)}>{theme === 'dark' ? <Sun className={menuIcon} /> : <Moon className={menuIcon} />}{theme === 'dark' ? t('common.light_mode') : t('common.dark_mode')}</MenuItem>
                                 <MenuItem onClick={() => runMoreAction(onShowShortcuts)}><Keyboard className={menuIcon} />{t('ui_copy.keyboard_shortcuts')}</MenuItem>

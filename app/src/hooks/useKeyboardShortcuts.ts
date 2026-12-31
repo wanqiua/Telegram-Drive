@@ -34,6 +34,8 @@ export function useKeyboardShortcuts({
         if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) {
             // Only allow Escape in inputs
             if (e.key === 'Escape') {
+                // The dashboard decides whether Escape clears selection or the query.
+                if (target.hasAttribute('data-file-search')) e.preventDefault();
                 (target as HTMLInputElement).blur();
                 onEscape();
             }

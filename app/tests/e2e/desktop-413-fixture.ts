@@ -167,6 +167,8 @@ export async function desktopFixture(page: Page, options: {
           }
           if (command === 'cmd_stage_file_passphrase') { if (state.holdPassphraseStaging) await passphraseGate; return ++state.nextPromptToken; }
           if (command === 'cmd_transfer_retry_failed_upload') {
+            // Native IPC replies arrive in another task. Avoid delivering the whole batch in one React update.
+            await new Promise<void>(resolve => setTimeout(resolve, 0));
             if (state.holdRetry) await retryGate;
             if (args.ownerId !== state.owner) throw new Error('ACCOUNT_CHANGED');
             const job = state.transfers.find(job => job.id === args.id);

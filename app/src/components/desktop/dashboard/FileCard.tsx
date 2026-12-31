@@ -23,6 +23,7 @@ interface FileCardProps {
     onShare?: () => void;
     isSelected: boolean;
     onClick?: (e: React.MouseEvent) => void;
+    onDoubleClick?: (e: React.MouseEvent) => void;
     onContextMenu?: (e: React.MouseEvent) => void;
     activeFolderId?: number | null;
     height?: number;
@@ -38,7 +39,7 @@ function hasThumbnail(filename: string): boolean {
 }
 
 
-export function FileCard({ file, onDelete, onDownload, onPreview, onShare, isSelected, onClick, onContextMenu, activeFolderId, height, onToggleSelection, selectedIds, disableDrag = false }: FileCardProps) {
+export function FileCard({ file, onDelete, onDownload, onPreview, onShare, isSelected, onClick, onDoubleClick, onContextMenu, activeFolderId, height, onToggleSelection, selectedIds, disableDrag = false }: FileCardProps) {
     useTranslation();
     const name = sanitizeDisplayName(file.name);
     const sourceFolderId = sourceFolder(file, activeFolderId ?? null);
@@ -130,6 +131,7 @@ export function FileCard({ file, onDelete, onDownload, onPreview, onShare, isSel
             aria-label={name}
             onContextMenu={onContextMenu}
             onClick={onClick}
+            onDoubleClick={onDoubleClick}
         >
             <div
                 className={`group relative h-full w-full min-w-0 cursor-pointer overflow-hidden rounded-container border transition-[border-color,background-color,box-shadow]

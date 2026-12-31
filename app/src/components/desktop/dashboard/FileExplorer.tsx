@@ -1,6 +1,6 @@
-import { sourceFolder } from '../../../services/fileIdentity';
+import { fileLocationKey, sourceFolder } from '../../../services/fileIdentity';
 import { useState, useMemo, useCallback, useRef, useEffect } from 'react';
-import { Plus, ArrowUpDown, ArrowUp, ArrowDown, FolderUp } from 'lucide-react';
+import { Plus, ArrowUpDown, ArrowUp, ArrowDown, Download, FolderInput, FolderUp, Share2, Trash2, X } from 'lucide-react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useTranslation } from 'react-i18next';
 import { useSettings } from '../../../context/SettingsContext';
@@ -27,6 +27,16 @@ interface FileExplorerProps {
     error: Error | null;
     viewMode: 'grid' | 'list';
     selectedIds: number[];
+    selectedKeys?: string[];
+    selectionKey?: (file: TelegramFile) => string;
+    selectionHeader?: {
+        selectAll: () => void;
+        clear: () => void;
+        download: () => void;
+        move: () => void;
+        share: () => void;
+        delete: () => void;
+    };
     activeFolderId: number | null;
     onFileClick: (e: React.MouseEvent, file: TelegramFile, orderedFiles: TelegramFile[]) => void;
     onDelete: (file: TelegramFile) => void;
@@ -35,7 +45,7 @@ interface FileExplorerProps {
     onManualUpload: () => void;
     onFolderUpload: () => void;
     showFolderUpload: boolean;
-    onToggleSelection: (id: number) => void;
+    onToggleSelection: (file: TelegramFile) => void;
     onShare?: (file: TelegramFile) => void;
     onRename?: (file: TelegramFile) => void;
     onFileMove?: (file: TelegramFile) => void;
@@ -48,6 +58,7 @@ interface FileExplorerProps {
     onTogglePinned?: (file: TelegramFile) => void;
     syncProgress?: { active: boolean; count: number };
     selectionDisabled?: boolean;
+    disableDrag?: boolean;
 }
 
 
@@ -84,14 +95,16 @@ function useGridColumns(containerRef: React.RefObject<HTMLDivElement | null>) {
 }
 
 export function FileExplorer({
-    files, loading, showEmptyFolder = true, error, viewMode, selectedIds, activeFolderId,
+    files, loading, showEmptyFolder = true, error, viewMode, selectedIds, selectedKeys, selectionHeader, activeFolderId, selectionKey = fileLocationKey,
     onFileClick, onDelete, onDownload, onPreview, onManualUpload, onFolderUpload, showFolderUpload, onToggleSelection, onShare, onRename, onFileMove,
-    folders, cardScale, sortField, sortDirection, onSortChange, onToggleFavorite, onTogglePinned, syncProgress, selectionDisabled = false
+    folders, cardScale, sortField, sortDirection, onSortChange, onToggleFavorite, onTogglePinned, syncProgress, selectionDisabled = false, disableDrag = selectionDisabled
 }: FileExplorerProps) {
     const [contextMenu, setContextMenu] = useState<{ x: number; y: number; file: TelegramFile } | null>(null);
     const { t } = useTranslation();
     const { settings } = useSettings();
 
+    const selected = useMemo(() => new Set(selectedKeys), [selectedKeys]);
+    const isSelected = (file: TelegramFile) => selectedKeys ? selected.has(selectionKey(file)) : selectedIds.includes(file.id);
     const parentRef = useRef<HTMLDivElement>(null);
     const { columns: baseColumns, containerWidth } = useGridColumns(parentRef);
 
@@ -137,24 +150,30 @@ export function FileExplorer({
         onPreview(file, sortedFiles);
     }, [onPreview, sortedFiles]);
 
+    const handleFileDoubleClick = (event: React.MouseEvent, file: TelegramFile) => {
+        if (event.shiftKey || event.ctrlKey || event.metaKey || (event.target as Element).closest('button')) return;
+        handlePreviewRequest(file);
+    };
 
+
+    const showInlineUpload = !selectionHeader;
     const gridRows = useMemo(() => {
         const rows: (TelegramFile | 'upload' | 'upload-folder')[][] = [];
-        const tail: ('upload' | 'upload-folder')[] = ['upload'];
-        if (showFolderUpload) tail.push('upload-folder');
+        const tail: ('upload' | 'upload-folder')[] = showInlineUpload ? ['upload'] : [];
+        if (showInlineUpload && showFolderUpload) tail.push('upload-folder');
         const itemsWithUpload: (TelegramFile | 'upload' | 'upload-folder')[] = [...sortedFiles, ...tail];
         for (let i = 0; i < itemsWithUpload.length; i += columns) {
             rows.push(itemsWithUpload.slice(i, i + columns));
         }
         return rows;
-    }, [sortedFiles, columns, showFolderUpload]);
+    }, [sortedFiles, columns, showFolderUpload, showInlineUpload]);
 
 
     const listItems = useMemo(() => {
-        const tail: ('upload' | 'upload-folder')[] = ['upload'];
-        if (showFolderUpload) tail.push('upload-folder');
+        const tail: ('upload' | 'upload-folder')[] = showInlineUpload ? ['upload'] : [];
+        if (showInlineUpload && showFolderUpload) tail.push('upload-folder');
         return [...sortedFiles, ...tail];
-    }, [sortedFiles, activeFolderId, showFolderUpload]);
+    }, [sortedFiles, showFolderUpload, showInlineUpload]);
 
 
     const gridVirtualizer = useVirtualizer({
@@ -233,14 +252,67 @@ export function FileExplorer({
         );
     }
 
+    const allSelected = files.every(isSelected);
+    const count = selected.size;
+    const showActions = selectionHeader && count > 0;
+    const columnsClass = 'grid-cols-[1.75rem_minmax(0,1fr)_2rem] sm:grid-cols-[1.75rem_minmax(0,2fr)_6rem_8rem_2rem]';
+    const header = (
+        <div data-file-header className={`grid items-center gap-3 border-b border-app-border-subtle px-3 text-metadata font-medium text-app-text-secondary select-none
+            ${selectionHeader ? 'h-[38px]' : 'h-8'} ${showActions ? 'grid-cols-[1.75rem_minmax(0,1fr)] bg-app-selected' : columnsClass}`}>
+            {selectionHeader && !selectionDisabled ? (
+                <input type="checkbox" aria-label={t('shortcut_labels.select_all')} title={t('shortcut_labels.select_all')}
+                    className="h-4 w-4 cursor-pointer justify-self-center accent-app-accent"
+                    checked={allSelected} ref={node => { if (node) node.indeterminate = count > 0 && !allSelected; }}
+                    onChange={event => event.target.checked ? selectionHeader.selectAll() : selectionHeader.clear()} />
+            ) : <div aria-hidden="true" />}
+            {showActions ? (
+                <div className="flex min-w-0 items-center gap-1">
+                    <span className="me-auto truncate font-semibold text-app-accent">{t('workspace.selected_count', { count })}</span>
+                    {([
+                        ['files.download', Download, selectionHeader.download],
+                        ['files.move_to', FolderInput, selectionHeader.move],
+                        ['files.share', Share2, selectionHeader.share],
+                        ['files.clear_selection', X, selectionHeader.clear],
+                        ['files.delete', Trash2, selectionHeader.delete],
+                    ] as const).map(([label, Icon, action]) => (
+                        <button key={label} type="button" onClick={action} title={t(label)} aria-label={t(label)}
+                            className="quiet-control flex h-7 shrink-0 items-center gap-1 px-2 hover:bg-app-hover hover:text-app-text">
+                            <Icon className="h-4 w-4" aria-hidden="true" />
+                            <span className="hidden md:inline">{t(label)}</span>
+                        </button>
+                    ))}
+                </div>
+            ) : viewMode === 'grid' ? (
+                !selectionDisabled && <span className="col-start-2 col-end-[-1]">{t('shortcut_labels.select_all')}</span>
+            ) : <>
+                <button onClick={() => onSortChange('name')} className="flex items-center gap-1 transition-colors hover:text-app-text">
+                    {t('common.name')} <SortIcon field="name" />
+                </button>
+                <button onClick={() => onSortChange('size')} className="hidden sm:flex items-center justify-end gap-1 transition-colors hover:text-app-text">
+                    {t('common.size')} <SortIcon field="size" />
+                </button>
+                <button onClick={() => onSortChange('date')} className="hidden sm:flex items-center justify-end gap-1 transition-colors hover:text-app-text">
+                    {t('common.date')} <SortIcon field="date" />
+                </button>
+                <div aria-hidden="true" />
+            </>}
+        </div>
+    );
+
     return (
         <div
             ref={parentRef}
             data-testid="file-explorer"
-            className="custom-scrollbar flex-1 overflow-auto p-3"
+            className="custom-scrollbar isolate flex-1 overflow-auto p-3"
+            onClick={event => {
+                if (selectionHeader && count && !(event.target as Element).closest('[data-file-header], [role="group"], button, [role="status"]')) {
+                    selectionHeader.clear();
+                }
+            }}
         >
+            {selectionHeader && <div className="sticky -top-3 z-20 bg-app-canvas">{header}</div>}
             {syncProgress?.active && syncProgress.count > 0 && (
-                <div className="sticky top-0 z-10 mx-auto mb-3 flex w-fit items-center gap-2 rounded-full border border-app-accent/20 bg-app-surface-raised px-3 py-1.5 text-xs text-app-text-secondary shadow-lg" role="status" aria-live="polite">
+                <div className={`sticky ${selectionHeader ? 'top-[26px]' : 'top-0'} z-10 mx-auto mb-3 flex w-fit items-center gap-2 rounded-full border border-app-accent/20 bg-app-surface-raised px-3 py-1.5 text-xs text-app-text-secondary shadow-lg`} role="status" aria-live="polite">
                     <span className="h-2 w-2 animate-pulse rounded-full bg-app-accent" />
                     Syncing {syncProgress.count.toLocaleString()} messages…
                 </div>
@@ -294,20 +366,21 @@ export function FileExplorer({
                                         const file = item;
                                         return (
                                             <FileCard
-                                                key={`${file.folder_id ?? 'home'}:${file.id}`}
+                                                key={selectionKey(file)}
                                                 file={file}
-                                                isSelected={selectedIds.includes(file.id)}
+                                                isSelected={isSelected(file)}
                                                 onClick={(e) => onFileClick(e, file, sortedFiles)}
+                                                onDoubleClick={selectionHeader && !selectionDisabled && file.type !== 'folder' ? (event) => handleFileDoubleClick(event, file) : undefined}
                                                 onContextMenu={(e) => handleContextMenu(e, file)}
                                                 onDelete={() => onDelete(file)}
                                                 onDownload={() => onDownload(file)}
                                                 onPreview={() => handlePreviewRequest(file)}
                                                 activeFolderId={sourceFolder(file, activeFolderId)}
                                                 height={cardHeight}
-                                                onToggleSelection={selectionDisabled ? undefined : () => onToggleSelection(file.id)}
+                                                onToggleSelection={selectionDisabled ? undefined : () => onToggleSelection(file)}
                                                 onShare={onShare ? () => onShare(file) : undefined}
                                                 selectedIds={selectedIds}
-                                                disableDrag={selectionDisabled}
+                                                disableDrag={disableDrag}
                                             />
                                         );
                                     })}
@@ -318,20 +391,7 @@ export function FileExplorer({
                 </>
             ) : (
                 <div className="flex w-full flex-col overflow-hidden border-y border-app-border-subtle">
-                    {/* List Header */}
-                    <div className="grid h-8 grid-cols-[1.75rem_minmax(0,1fr)_2rem] sm:grid-cols-[1.75rem_minmax(0,2fr)_6rem_8rem_2rem] items-center gap-3 border-b border-app-border-subtle bg-app-surface-sunken/20 px-3 text-metadata font-medium text-app-text-secondary select-none">
-                        <div aria-hidden="true" />
-                        <button onClick={() => onSortChange('name')} className="flex items-center gap-1 transition-colors hover:text-app-text">
-                            {t('common.name')} <SortIcon field="name" />
-                        </button>
-                        <button onClick={() => onSortChange('size')} className="hidden sm:flex items-center justify-end gap-1 transition-colors hover:text-app-text">
-                            {t('common.size')} <SortIcon field="size" />
-                        </button>
-                        <button onClick={() => onSortChange('date')} className="hidden sm:flex items-center justify-end gap-1 transition-colors hover:text-app-text">
-                            {t('common.date')} <SortIcon field="date" />
-                        </button>
-                        <div aria-hidden="true" />
-                    </div>
+                    {!selectionHeader && header}
 
                     <div
                         className="relative w-full"
@@ -376,16 +436,19 @@ export function FileExplorer({
                             const file = item;
                             return (
                                 <div
-                                    key={`${file.folder_id ?? 'home'}:${file.id}`}
+                                    key={selectionKey(file)}
                                     className="absolute top-0 left-0 w-full"
                                     style={{ transform: `translateY(${virtualItem.start}px)` }}
                                 >
                                     <FileListItem
                                         file={file}
                                         selectedIds={selectedIds}
+                                        isSelected={isSelected(file)}
+                                        onToggleSelection={selectionHeader && !selectionDisabled ? () => onToggleSelection(file) : undefined}
                                         onFileClick={(e, clickedFile) => onFileClick(e, clickedFile, sortedFiles)}
+                                        onDoubleClick={selectionHeader && !selectionDisabled && file.type !== 'folder' ? (event) => handleFileDoubleClick(event, file) : undefined}
                                         handleContextMenu={handleContextMenu}
-                                        disableDrag={selectionDisabled}
+                                        disableDrag={disableDrag}
                                     />
                                 </div>
                             );

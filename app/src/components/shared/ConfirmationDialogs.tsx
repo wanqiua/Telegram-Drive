@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Trash2 } from 'lucide-react';
+import { sanitizeDisplayName } from '../../utils/displayName';
+import { isWindowsPlatform } from '../../utils/platform';
 import { useModalFocus } from '../../hooks/useModalFocus';
 import type { ConfirmOptions, SecretPromptOptions } from '../../context/ConfirmContext';
 import type { DownloadCollisionPolicy } from '../../types/transfers';
@@ -64,6 +67,7 @@ export default function ConfirmationDialogs({ isOpen, collisionOpen, options, on
     const { t } = useTranslation();
     const panelRef = useRef<HTMLDivElement>(null);
     const collisionPanel = useRef<HTMLDivElement>(null);
+    const windows = isWindowsPlatform();
     const [collisionPolicy, setCollisionPolicy] = useState<DownloadCollisionPolicy>('keep_both');
     useModalFocus(panelRef, onCancel, isOpen);
     useModalFocus(collisionPanel, () => onCollision(null), collisionOpen);
@@ -84,17 +88,31 @@ export default function ConfirmationDialogs({ isOpen, collisionOpen, options, on
                 </div>
             </div>}
             {isOpen && (
-                <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/50 backdrop-blur-sm">
-                    <div ref={panelRef} role="dialog" aria-modal="true" aria-labelledby="confirm-dialog-title" tabIndex={-1} className="bg-[#1c1c1c] border border-white/10 rounded-xl p-6 w-96 shadow-2xl animate-in zoom-in-95" onClick={e => e.stopPropagation()}>
-                        <h3 id="confirm-dialog-title" className="text-lg font-medium text-white mb-2">{options.title}</h3>
-                        <p className="text-telegram-subtext text-sm mb-6 whitespace-pre-line">{options.message}</p>
+                <div className={`fixed inset-0 z-[200] flex items-center justify-center ${windows ? 'bg-app-overlay/75 p-4' : 'bg-black/50 backdrop-blur-sm'}`}>
+                    <div ref={panelRef} role="dialog" aria-modal="true" aria-labelledby="confirm-dialog-title" aria-describedby="confirm-dialog-message" tabIndex={-1}
+                        className={`rounded-xl border p-6 shadow-2xl animate-in zoom-in-95 ${windows ? 'max-h-[90vh] w-full max-w-[460px] overflow-auto border-app-border bg-app-surface-raised text-app-text' : 'w-96 border-white/10 bg-[#1c1c1c] text-white'}`}
+                        onClick={e => e.stopPropagation()}>
+                        <div className={windows ? 'mb-5 flex items-start gap-3' : 'mb-6'}>
+                            {options.fileNames && <span className="rounded-xl bg-app-danger/10 p-3 text-app-danger"><Trash2 aria-hidden="true" className="h-5 w-5" /></span>}
+                            <div className={windows ? 'min-w-0 break-words' : undefined}>
+                                <h3 id="confirm-dialog-title" className={windows ? 'mb-1 text-lg font-semibold' : 'mb-2 text-lg font-medium text-white'}>{options.title}</h3>
+                                <p id="confirm-dialog-message" className="whitespace-pre-line text-sm text-telegram-subtext">{options.message}</p>
+                            </div>
+                        </div>
+                        {options.fileNames && (
+                            <ul className="mb-5 max-h-[35vh] space-y-2 overflow-auto rounded-lg border border-app-border bg-app-canvas p-3 text-sm font-medium">
+                                {options.fileNames.map((name, index) => <li key={index} className="[overflow-wrap:anywhere]"><bdi>{sanitizeDisplayName(name)}</bdi></li>)}
+                            </ul>
+                        )}
                         <div className="flex justify-end gap-3">
-                            <button onClick={onCancel} className="px-4 py-2 rounded-lg text-sm font-medium hover:bg-white/5 text-telegram-subtext transition">
+                            <button data-modal-autofocus onClick={onCancel} className={`px-4 py-2 rounded-lg text-sm font-medium transition ${windows ? 'border border-app-border text-app-text hover:bg-app-hover' : 'hover:bg-white/5 text-telegram-subtext'}`}>
                                 {options.cancelText || t('common.cancel')}
                             </button>
                             <button
                                 onClick={onConfirm}
-                                className={`px-4 py-2 rounded-lg text-sm font-medium transition ${options.variant === 'danger' ? 'bg-red-500/10 text-red-400 hover:bg-red-500/20' : 'bg-telegram-primary text-white hover:bg-telegram-primary/90'}`}
+                                className={`px-4 py-2 rounded-lg text-sm font-medium transition ${options.variant === 'danger'
+                                    ? windows ? 'bg-red-700 text-white hover:bg-red-800' : 'bg-red-500/10 text-red-400 hover:bg-red-500/20'
+                                    : 'bg-telegram-primary text-white hover:bg-telegram-primary/90'}`}
                             >
                                 {options.confirmText || t('common.confirm')}
                             </button>

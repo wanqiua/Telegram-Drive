@@ -373,7 +373,8 @@ test('Always Standard applies to native drops, zipped folders and URL uploads', 
   await ready(page);
   await page.evaluate(() => (window as any).__desktopTest.emit('tauri://drag-drop', { paths: ['/fixtures/Dropped.txt'], position: { x: 300, y: 300 } }));
   expect((await expectQueued(page))[0]).toMatchObject({ filename: 'Dropped.txt', folderId: 9, protectionMode: 'standard' });
-  await page.getByRole('button', { name: 'Upload Folder...', exact: true }).click();
+  await page.getByRole('button', { name: 'Preferences', exact: true }).click();
+  await page.getByRole('menu').getByRole('button', { name: 'Upload Folder', exact: true }).click();
   expect((await expectQueued(page, 2))[0]).toMatchObject({ filename: 'Archive.zip', folderId: 9, protectionMode: 'standard' });
   await page.getByRole('button', { name: 'Preferences', exact: true }).click();
   await page.getByRole('menu').getByRole('button', { name: 'Remote Upload', exact: true }).click();

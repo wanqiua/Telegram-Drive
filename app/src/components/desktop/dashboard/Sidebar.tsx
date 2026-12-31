@@ -1,7 +1,8 @@
+import { isWindowsPlatform } from '../../../utils/platform';
 import { sanitizeDisplayName } from '../../../utils/displayName';
 import i18n from '../../../i18n';
 import { lazy, Suspense, useEffect, useState } from 'react';
-import { HardDrive, Folder, Plus, RefreshCw, LogOut, ChevronLeft, ChevronRight, Settings2, Trash2, Check, X, Eye, EyeOff, Clock3, Star, Pin, FileWarning, CalendarClock, Copy, Database, type LucideIcon } from 'lucide-react';
+import { BarChart3, HardDrive, Folder, Plus, RefreshCw, LogOut, ChevronLeft, ChevronRight, Settings2, Trash2, Check, X, Eye, EyeOff, Clock3, Star, Pin, FileWarning, CalendarClock, Copy, Database, type LucideIcon } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { SidebarItem } from './SidebarItem';
 import { BandwidthWidget } from './BandwidthWidget';
@@ -131,6 +132,9 @@ export function Sidebar({
     const [showNewFolderInput, setShowNewFolderInput] = useState(false);
     const { t } = useTranslation();
     const { settings, updateSetting, hasStoredSettings } = useSettings();
+    const windows = isWindowsPlatform();
+    const [pane, setPane] = useState<'folders' | 'insights' | null>('folders');
+    const collapsed = !windows && settings.sidebarCollapsed;
 
     // Grouping States
     const [activeGroupId, setActiveGroupId] = useState<number | null | 'all'>('all');
@@ -180,36 +184,88 @@ export function Sidebar({
             onClick={() => onSmartViewChange?.(view)}
             title={label}
             aria-current={activeSmartView === view ? 'page' : undefined}
-            className={`quiet-control flex h-8 w-full items-center ${settings.sidebarCollapsed ? 'justify-center' : 'gap-2 px-2.5'} text-ui font-medium ${activeSmartView === view ? 'bg-app-selected text-app-accent' : 'text-app-text-secondary hover:text-app-text'}`}
+            className={`quiet-control flex h-8 w-full items-center ${collapsed ? 'justify-center' : 'gap-2 px-2.5'} text-ui font-medium ${activeSmartView === view ? 'bg-app-selected text-app-accent' : 'text-app-text-secondary hover:text-app-text'}`}
         >
             <Icon className="h-4 w-4 shrink-0" />
-            {!settings.sidebarCollapsed && <span>{label}</span>}
+            {!collapsed && <span>{label}</span>}
         </button>
     );
 
+    const renderRailButton = (label: string, Icon: LucideIcon, active: boolean, action: () => void) => (
+        <button type="button" className="desktop-rail-btn" aria-label={label} title={label}
+            aria-pressed={active} onClick={action}>
+            <Icon className="h-[18px] w-[18px]" aria-hidden="true" />
+        </button>
+    );
+    const togglePane = (next: 'folders' | 'insights') => setPane(current => current === next ? null : next);
+    const smartViews = [
+        ['recents', Clock3, t('common.recents')],
+        ['favorites', Star, t('common.favorites')],
+        ['pinned', Pin, t('common.pinned')],
+        ['offline', Database, t('common.offline_files')],
+    ] as const;
+    const insights = [
+        ['large', FileWarning, t('common.large_files')],
+        ['old', CalendarClock, t('common.old_files')],
+        ['duplicates', Copy, t('common.duplicates')],
+    ] as const;
+
     return (
-        <aside 
-            className="flex shrink-0 flex-col border-e border-app-border-subtle bg-app-sidebar transition-[width] duration-[var(--motion-slow)]"
-            style={{ width: settings.sidebarCollapsed ? quietMetrics.sidebarWidth.collapsed : quietMetrics.sidebarWidth.expanded }}
+        <aside
+            className="flex min-h-0 shrink-0 border-e border-app-border-subtle bg-app-sidebar"
             onClick={e => e.stopPropagation()}
         >
-            <div className={`desktop-chrome-row ${settings.sidebarCollapsed ? 'flex-col justify-center gap-px' : 'justify-between'}`}>
+            {windows && (
+                <nav className="desktop-rail flex shrink-0 flex-col items-center gap-1 py-2" aria-label={t('common.folders')}>
+                    {renderRailButton(t('common.folders'), Folder, pane === 'folders', () => togglePane('folders'))}
+                    {smartViews.map(([view, Icon, label]) => (
+                        <div key={view}>{renderRailButton(label, Icon, activeSmartView === view, () => {
+                            onSmartViewChange?.(view);
+                        })}</div>
+                    ))}
+                    {renderRailButton(t('common.storage_insights'), BarChart3, pane === 'insights', () => togglePane('insights'))}
+                    <div className="mt-auto flex flex-col items-center gap-1">
+                        <span role="img" className={isConnected ? 'h-2 w-2 rounded-full bg-app-success' : 'h-2 w-2 rounded-full bg-app-danger'}
+                            aria-label={t(isConnected ? 'common.connected_telegram' : 'common.disconnected_telegram')} />
+                        <button type="button" onClick={onSync} disabled={isSyncing} className="desktop-rail-btn sidebar-sync-action text-app-accent"
+                            aria-label={t(isSyncing ? 'common.syncing' : 'common.sync')} title={t(isSyncing ? 'common.syncing' : 'common.sync')}>
+                            <RefreshCw className={isSyncing ? 'h-[18px] w-[18px] animate-spin' : 'h-[18px] w-[18px]'} />
+                        </button>
+                        <SyncStatusBadge collapsed />
+                        <button type="button" onClick={onLogout} className="desktop-rail-btn sidebar-logout-action"
+                            aria-label={t('common.logout')} title={t('common.logout')}>
+                            <LogOut className="h-[18px] w-[18px]" />
+                        </button>
+                        {ownerId && <div className="desktop-rail-account">
+                            <Suspense fallback={null}><AccountTrigger key={ownerId} ownerId={ownerId} collapsed onLogout={onLogout} /></Suspense>
+                        </div>}
+                    </div>
+                </nav>
+            )}
+            {windows && pane === 'insights' && (
+                <nav aria-label={t('common.storage_insights')} className="w-52 border-s border-app-border-subtle p-2">
+                    {insights.map(renderSmartViewButton)}
+                </nav>
+            )}
+            <div className="min-h-0 shrink-0 flex-col transition-[width] duration-[var(--motion-slow)]"
+                style={{ display: !windows || pane === 'folders' ? 'flex' : 'none', width: collapsed ? quietMetrics.sidebarWidth.collapsed : quietMetrics.sidebarWidth.expanded }}>
+            {!windows && <div className={`desktop-chrome-row ${collapsed ? 'flex-col justify-center gap-px' : 'justify-between'}`}>
                 <div className="flex items-center gap-2">
-                    <img src="/logo.svg" className={settings.sidebarCollapsed ? 'h-[22px] w-[22px]' : 'h-6 w-6'} alt={i18n.t('common.app_title')} />
-                    {!settings.sidebarCollapsed && (
+                    <img src="/logo.svg" className={collapsed ? 'h-[22px] w-[22px]' : 'h-6 w-6'} alt={i18n.t('common.app_title')} />
+                    {!collapsed && (
                         <span className="text-app-title font-semibold tracking-[-0.01em] text-app-text">{t('common.app_title')}</span>
                     )}
                 </div>
                 <button
-                    onClick={() => updateSetting('sidebarCollapsed', !settings.sidebarCollapsed)}
-                    className={`quiet-control flex items-center justify-center text-app-text-tertiary hover:text-app-text ${settings.sidebarCollapsed ? 'h-[15px] w-6' : 'h-7 w-7'}`}
-                    title={settings.sidebarCollapsed ? t('common.expand_sidebar') : t('common.collapse_sidebar')}
+                    onClick={() => updateSetting('sidebarCollapsed', !collapsed)}
+                    className={`quiet-control flex items-center justify-center text-app-text-tertiary hover:text-app-text ${collapsed ? 'h-[15px] w-6' : 'h-7 w-7'}`}
+                    title={collapsed ? t('common.expand_sidebar') : t('common.collapse_sidebar')}
                 >
-                    {settings.sidebarCollapsed ? <ChevronRight className="h-3.5 w-3.5" /> : <ChevronLeft className="h-3.5 w-3.5" />}
+                    {collapsed ? <ChevronRight className="h-3.5 w-3.5" /> : <ChevronLeft className="h-3.5 w-3.5" />}
                 </button>
-            </div>
+            </div>}
 
-                {settings.sidebarCollapsed ? <div className="desktop-chrome-row" aria-hidden="true" /> : (
+                {collapsed ? <div className="desktop-chrome-row" aria-hidden="true" /> : (
                     <div className="flex shrink-0 flex-col">
                         <div className="desktop-chrome-row justify-between">
                             <span className="text-ui font-medium text-app-text-tertiary">
@@ -363,26 +419,19 @@ export function Sidebar({
 
                 {/* Scrollable folder list */}
                 <nav className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 py-2">
-                    {([
-                        ['recents', Clock3, t('common.recents')],
-                        ['favorites', Star, t('common.favorites')],
-                        ['pinned', Pin, t('common.pinned')],
-                        ['offline', Database, t('common.offline_files')],
-                    ] as const).map(renderSmartViewButton)}
-                    {!settings.sidebarCollapsed && <p className="px-2.5 pb-1 pt-3 text-[10px] font-semibold uppercase tracking-wider text-app-text-tertiary">{t('common.storage_insights')}</p>}
-                    {([
-                        ['large', FileWarning, t('common.large_files')],
-                        ['old', CalendarClock, t('common.old_files')],
-                        ['duplicates', Copy, t('common.duplicates')],
-                    ] as const).map(renderSmartViewButton)}
-                    {!settings.sidebarCollapsed && <div className="my-2 h-px bg-app-border-subtle" />}
+                    {!windows && <>
+                        {smartViews.map(renderSmartViewButton)}
+                        {!collapsed && <p className="px-2.5 pb-1 pt-3 text-[10px] font-semibold uppercase tracking-wider text-app-text-tertiary">{t('common.storage_insights')}</p>}
+                        {insights.map(renderSmartViewButton)}
+                        {!collapsed && <div className="my-2 h-px bg-app-border-subtle" />}
+                    </>}
                     <SidebarItem
                         icon={HardDrive}
                         label={t('common.saved_messages')}
                         active={activeFolderId === null && !activeSmartView}
                         onClick={() => { onSmartViewChange?.(null); setActiveFolderId(null); }}
                         folderId={null}
-                        collapsed={settings.sidebarCollapsed}
+                        collapsed={collapsed}
                     />
                     <SortableContext
                         items={filteredFolders.map(folder => `folder-${folder.id}`)}
@@ -401,7 +450,7 @@ export function Sidebar({
                                 onExportInvite={() => onExportInvite(folder.id, folder.name)}
                                 folderId={folder.id}
                                 isPublic={!!(folder.is_public || folder.username)}
-                                collapsed={settings.sidebarCollapsed}
+                                collapsed={collapsed}
                                 groups={groups}
                                 onAssignFolderToGroup={onAssignFolderToGroup}
                             />
@@ -409,7 +458,7 @@ export function Sidebar({
                     </SortableContext>
                 </nav>
             {/* Sticky Create Folder section — always visible above the footer */}
-            {!settings.sidebarCollapsed && (
+            {!collapsed && (
                 <div className="shrink-0 overflow-y-auto border-t border-app-border-subtle px-2 py-2" style={{ maxHeight: '40%' }}>
                     <button
                         onClick={() => setShowNewFolderInput(true)}
@@ -426,16 +475,12 @@ export function Sidebar({
                 </div>
             )}
 
-            {showNewFolderInput && (
-                <CreateFolderDialog onClose={() => setShowNewFolderInput(false)} onCreate={onCreate} />
-            )}
-
-            <div className={`flex flex-col border-t border-app-border-subtle p-2 ${settings.sidebarCollapsed ? 'items-center gap-2' : 'gap-2'}`}>
+            {!windows && <div className={`flex flex-col border-t border-app-border-subtle p-2 ${collapsed ? 'items-center gap-2' : 'gap-2'}`}>
                 {ownerId && <Suspense fallback={null}>
-                    <AccountTrigger key={ownerId} ownerId={ownerId} collapsed={settings.sidebarCollapsed} onLogout={onLogout} />
+                    <AccountTrigger key={ownerId} ownerId={ownerId} collapsed={collapsed} onLogout={onLogout} />
                 </Suspense>}
-                <SyncStatusBadge collapsed={settings.sidebarCollapsed} />
-                {settings.sidebarCollapsed ? (
+                <SyncStatusBadge collapsed={collapsed} />
+                {collapsed ? (
                     <>
                         <div
                             className={`h-2 w-2 flex-shrink-0 rounded-full ${isConnected ? 'bg-app-success' : 'bg-app-danger'}`}
@@ -487,7 +532,11 @@ export function Sidebar({
                         {bandwidth && <BandwidthWidget bandwidth={bandwidth} />}
                     </>
                 )}
+            </div>}
             </div>
+            {showNewFolderInput && (
+                <CreateFolderDialog onClose={() => setShowNewFolderInput(false)} onCreate={onCreate} />
+            )}
         </aside>
     );
 }

@@ -11,10 +11,11 @@ interface MoveToFolderModalProps {
     onSelect: (id: number | null, copy?: boolean) => void;
     canCopy?: boolean;
     activeFolderId: number | null;
+    multipleSources?: boolean;
     fileName?: string;
 }
 
-export function MoveToFolderModal({ folders, onClose, onSelect, activeFolderId, fileName, canCopy }: MoveToFolderModalProps) {
+export function MoveToFolderModal({ folders, onClose, onSelect, activeFolderId, fileName, canCopy, multipleSources = false }: MoveToFolderModalProps) {
     const { t } = useTranslation();
     const [copy, setCopy] = useState(false);
     const panelRef = useRef<HTMLDivElement>(null);
@@ -39,7 +40,7 @@ export function MoveToFolderModal({ folders, onClose, onSelect, activeFolderId, 
                     </div>
                 )}
                 <div className="flex-1 overflow-y-auto p-2 space-y-1">
-                    {activeFolderId !== null && (
+                    {(multipleSources || activeFolderId !== null) && (
                         <button
                             onClick={() => onSelect(null, copy)}
                             className="quiet-control flex w-full items-center gap-3 px-3 py-3 text-start text-sm text-app-text"
@@ -52,7 +53,7 @@ export function MoveToFolderModal({ folders, onClose, onSelect, activeFolderId, 
                     )}
 
                     {folders.map(f => {
-                        if (f.id === activeFolderId) return null;
+                        if (!multipleSources && f.id === activeFolderId) return null;
                         return (
                             <button
                                 key={f.id}

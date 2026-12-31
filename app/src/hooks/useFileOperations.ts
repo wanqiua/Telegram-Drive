@@ -1,7 +1,7 @@
 import i18n from '../i18n';
 import { searchLocal } from '../services/localSearch';
 import { renameKind, sourceFolder } from '../services/fileIdentity';
-import { useCallback, useRef } from 'react';
+import { useCallback, useRef, type Dispatch, type SetStateAction } from 'react';
 import { useActionScope } from './useActionScope';
 import { showFileDialogFallback, pickWithFallback, sanitizeFilename } from '../utils';
 import { invoke } from '@tauri-apps/api/core';
@@ -13,19 +13,25 @@ import { TelegramFile } from '../types';
 import { updateFileQueryData, invalidateOwnedFileQueries } from '../services/fileListRefresh';
 import { userFacingError } from '../services/userFacingError';
 import { useTranslation } from 'react-i18next';
+import { isWindowsPlatform } from '../utils/platform';
 
-export function useFileOperations(
+// Switching accounts remounts the dashboard while a native move can still be in flight.
+const movingOwners = new Set<string>();
+
+export function useFileOperations<Key extends string | number>(
     activeFolderId: number | null,
-    selectedIds: number[],
-    setSelectedIds: (ids: number[]) => void,
+    selectedIds: Key[],
+    setSelectedIds: Dispatch<SetStateAction<Key[]>>,
     displayedFiles: TelegramFile[],
     queueBulkDownload?: (files: TelegramFile[], folderId: number | null) => void,
     ownerId: string | null = null,
+    getSelectionKey?: (file: TelegramFile) => Key,
 ) {
     const queryClient = useQueryClient();
     const { confirm, promptSecret } = useConfirm();
     const { t } = useTranslation();
     const capture = useActionScope(ownerId);
+    const selectionKey = useCallback((file: TelegramFile) => getSelectionKey ? getSelectionKey(file) : file.id, [getSelectionKey]);
 
     // Callbacks read current selection data without being recreated for every click.
     const selectedIdsRef = useRef(selectedIds);
@@ -55,7 +61,11 @@ export function useFileOperations(
         if (!file) { toast.error(t('common.operation_failed')); return; }
         const id = file.id;
         const sourceFolderId = sourceFolder(file, activeFolderId);
-        if (!await confirm({ title: t('operations.delete_file'), message: t('operations.delete_file_question'), confirmText: i18n.t("files.delete"), variant: 'danger' }) || !isCurrent()) return;
+        if (!await confirm({
+            title: t('operations.delete_file'), message: t('operations.delete_file_question'),
+            fileNames: isWindowsPlatform() ? [file.name] : undefined,
+            confirmText: i18n.t('files.delete'), variant: 'danger',
+        }) || !isCurrent()) return;
         try {
             if (!await deleteTarget(file, isCurrent)) return;
             if (!isCurrent()) return;
@@ -70,16 +80,22 @@ export function useFileOperations(
     const handleBulkDelete = useCallback(async () => {
         const isCurrent = capture();
         if (!ownerId || !isCurrent()) return;
-        const ids = [...selectedIdsRef.current];
-        if (ids.length === 0) return;
-        const targets = ids.map(id => displayedFilesRef.current.find(file => file.id === id))
+        const keys = selectedIdsRef.current;
+        if (keys.length === 0) return;
+        const filesByKey = new Map(displayedFilesRef.current.map(file => [selectionKey(file), file]));
+        const targets = keys.map(key => filesByKey.get(key))
             .filter((file): file is TelegramFile => Boolean(file))
             .sort((a, b) => Number(Boolean(b.is_multipart)) - Number(Boolean(a.is_multipart)))
             .map(file => ({ file, id: file.id, folderId: sourceFolder(file, activeFolderId) }));
-        if (targets.length !== ids.length) { toast.error(t('common.operation_failed')); return; }
-        if (!await confirm({ title: t('operations.delete_files'), message: t('operations.delete_files_question',{count:ids.length}), confirmText: t('operations.delete_all'), variant: 'danger' }) || !isCurrent()) return;
+        if (targets.length !== keys.length) { toast.error(t('common.operation_failed')); return; }
+        if (!await confirm({
+            title: t('operations.delete_files'), message: t('operations.delete_files_question', { count: targets.length }),
+            fileNames: isWindowsPlatform() ? targets.map(target => target.file.name) : undefined,
+            confirmText: t('operations.delete_all'), variant: 'danger',
+        }) || !isCurrent()) return;
         let success = 0;
         let fail = 0;
+        const deleted = new Set<string | number>();
         const deletedByFolder = new Map<number | null, number[]>();
         for (const target of targets) {
             if (!isCurrent()) return;
@@ -87,6 +103,7 @@ export function useFileOperations(
                 if (!await deleteTarget(target.file, isCurrent)) break;
                 if (!isCurrent()) return;
                 success++;
+                deleted.add(selectionKey(target.file));
                 deletedByFolder.set(target.folderId, [...(deletedByFolder.get(target.folderId) ?? []), target.id]);
             } catch (error) {
                 if (!isCurrent()) return;
@@ -98,15 +115,14 @@ export function useFileOperations(
             }
         }
         if (!isCurrent()) return;
-        const deleted = new Set([...deletedByFolder.values()].flat());
-        setSelectedIds(ids.filter(id => !deleted.has(id)));
+        setSelectedIds(current => current.filter(key => !deleted.has(key)));
         for (const [folderId, deletedIds] of deletedByFolder) {
             updateFileQueryData(queryClient, folderId, new Set(deletedIds), () => null, ownerId);
         }
         void invalidateOwnedFileQueries(queryClient, ownerId);
         if (success > 0) toast.success(t('operations.deleted_count',{count:success}));
         if (fail > 0) toast.error(t('operations.delete_failed_count',{count:fail}));
-    }, [activeFolderId, capture, confirm, deleteTarget, ownerId, queryClient, setSelectedIds, t]);
+    }, [activeFolderId, capture, confirm, deleteTarget, ownerId, queryClient, selectionKey, setSelectedIds, t]);
 
     const handleRenameFile = useCallback(async (file: TelegramFile, newName: string) => {
         const isCurrent = capture();
@@ -134,54 +150,75 @@ export function useFileOperations(
 
     const handleMoveFiles = useCallback(async (files: TelegramFile[], targetFolderId: number | null, onSuccess?: () => void, confirmLarge = false, copy = false) => {
         const isCurrent = capture();
-        if (!ownerId || !isCurrent() || !files.length) return false;
-        const ids = [...new Set(files.map(file => file.id))];
-        const sourceFolders = new Set(files.map(file => sourceFolder(file, activeFolderId)));
-        if (sourceFolders.size !== 1) { toast.info(t('operations.move_one_source')); return false; }
-        const sourceFolderId = sourceFolders.values().next().value!;
-        if (sourceFolderId === targetFolderId) { toast.info(t('operations.already_in_folder')); return false; }
-        if (confirmLarge && ids.length >= 10) {
-            const accepted = await confirm({ title: t('operations.bulk_move'), message: t('operations.move_question',{count:ids.length}), confirmText: t('operations.move_action',{count:ids.length}), variant: 'info' });
-            if (!accepted || !isCurrent()) return false;
+        if (!ownerId || !isCurrent() || !files.length || movingOwners.has(ownerId)) return false;
+        if (copy && (files.length !== 1 || !files[0].is_multipart)) return false;
+        const bySource = new Map<number | null, Map<number, TelegramFile>>();
+        for (const file of files) {
+            const from = sourceFolder(file, activeFolderId);
+            if (from === targetFolderId) continue;
+            const group = bySource.get(from) ?? new Map<number, TelegramFile>();
+            group.set(file.id, file);
+            bySource.set(from, group);
         }
+        const count = [...bySource.values()].reduce((total, group) => total + group.size, 0);
+        if (count === 0) { toast.info(t('operations.already_in_folder')); return false; }
+        const publishMove = (from: number | null, moved: TelegramFile[]) => {
+            updateFileQueryData(queryClient, from, new Set(moved.map(file => file.id)), () => null, ownerId);
+            const movedKeys = new Set(moved.map(selectionKey));
+            setSelectedIds(current => current.filter(key => !movedKeys.has(key)));
+        };
+        let moved = 0;
+        let attempted = false;
+        movingOwners.add(ownerId);
         try {
-            const virtual = files.filter(file => file.is_multipart);
-            if (copy && (files.length !== 1 || virtual.length !== 1)) return false;
-            if (virtual.length) {
+            if (confirmLarge && count >= 10) {
+                const accepted = await confirm({ title: t('operations.bulk_move'), message: t('operations.move_question', { count }), confirmText: t('operations.move_action', { count }), variant: 'info' });
+                if (!accepted || !isCurrent()) return false;
+            }
+            // Resolve protected files before starting the ordinary batches.
+            const multipart = files.filter(file => file.is_multipart && sourceFolder(file, activeFolderId) !== targetFolderId);
+            if (multipart.length) {
                 const { manage } = await import('../services/multipart');
-                for (const file of virtual) {
-                    const source = { ownerId, messageId: file.id, folderId: sourceFolderId };
+                for (const file of multipart) {
+                    if (!isCurrent()) return false;
+                    const from = sourceFolder(file, activeFolderId);
+                    const source = { ownerId, messageId: file.id, folderId: from };
+                    attempted = true;
                     if (!await manage(source, targetFolderId, copy ? 'copy' : 'move', promptSecret, isCurrent)) return false;
                     if (!isCurrent()) return false;
                     if (!copy) {
-                        updateFileQueryData(queryClient, sourceFolderId, new Set([file.id]), () => null, ownerId);
-                        setSelectedIds(selectedIdsRef.current.filter(id => id !== file.id));
+                        publishMove(from, [file]);
+                        moved++;
                     }
                 }
             }
-            const ordinary = files.filter(file => !file.is_multipart).map(file => file.id);
-            if (ordinary.length) {
-                await invoke('cmd_move_files', { ownerId, messageIds: [...new Set(ordinary)], sourceFolderId, targetFolderId });
+            for (const [sourceFolderId, group] of bySource) {
+                const ordinary = [...group.values()].filter(file => !file.is_multipart);
+                if (!ordinary.length) continue;
                 if (!isCurrent()) return false;
-                updateFileQueryData(queryClient, sourceFolderId, new Set(ordinary), () => null, ownerId);
+                attempted = true;
+                await invoke('cmd_move_files', { ownerId, messageIds: ordinary.map(file => file.id), sourceFolderId, targetFolderId });
+                if (!isCurrent()) return false;
+                publishMove(sourceFolderId, ordinary);
+                moved += ordinary.length;
             }
-            toast.success(copy ? t('settings.done') : t('operations.moved_count', { count: ids.length }));
+            if (copy) toast.success(t('settings.done'));
             onSuccess?.();
             return true;
         } catch (error) {
             if (isCurrent()) toast.error(userFacingError(error, t));
             return false;
         } finally {
-            // Earlier moves may have committed before a later prompt was canceled.
-            if (isCurrent()) void invalidateOwnedFileQueries(queryClient, ownerId);
+            movingOwners.delete(ownerId);
+            if (attempted) void invalidateOwnedFileQueries(queryClient, ownerId);
+            if (moved && isCurrent()) toast.success(t('operations.moved_count', { count: moved }));
         }
-    }, [activeFolderId, capture, confirm, ownerId, promptSecret, queryClient, setSelectedIds, t]);
+    }, [activeFolderId, capture, confirm, ownerId, promptSecret, queryClient, selectionKey, setSelectedIds, t]);
 
     const handleBulkDownload = useCallback(async () => {
-        const ids = selectedIdsRef.current;
-        if (ids.length === 0) return;
-        const currentFiles = displayedFilesRef.current;
-        const targetFiles = currentFiles.filter((f) => ids.includes(f.id));
+        const keys = new Set<string | number>(selectedIdsRef.current);
+        if (keys.size === 0) return;
+        const targetFiles = displayedFilesRef.current.filter(file => keys.has(selectionKey(file)));
         if (targetFiles.length === 0) return;
         if (queueBulkDownload) {
             queueBulkDownload(targetFiles, activeFolderId);
@@ -221,14 +258,14 @@ export function useFileOperations(
         } catch (e) {
             toast.error(t('operations.bulk_download_failed',{error:String(e)}));
         }
-    }, [activeFolderId, setSelectedIds, queueBulkDownload, t]);
+    }, [activeFolderId, setSelectedIds, queueBulkDownload, selectionKey, t]);
 
     const handleBulkMove = useCallback(async (targetFolderId: number | null, onSuccess?: () => void) => {
-        const ids = [...selectedIdsRef.current];
-        const files = displayedFilesRef.current.filter(file => ids.includes(file.id));
-        if (files.length !== ids.length) return;
+        const keys = new Set<string | number>(selectedIdsRef.current);
+        const files = displayedFilesRef.current.filter(file => keys.has(selectionKey(file)));
+        if (files.length !== keys.size) return;
         await handleMoveFiles(files, targetFolderId, () => { setSelectedIds([]); onSuccess?.(); });
-    }, [handleMoveFiles, setSelectedIds]);
+    }, [handleMoveFiles, selectionKey, setSelectedIds]);
 
     const handleDownloadFolder = useCallback(async () => {
         const files = displayedFilesRef.current;
