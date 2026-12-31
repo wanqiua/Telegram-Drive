@@ -74,10 +74,18 @@ async function main() {
         const value = JSON.parse(fs.readFileSync(marker, 'utf8'));
         const launched = process.platform === 'win32' ? JSON.parse(fs.readFileSync(launchRecord, 'utf8')).process_id : child.pid;
         if (!belongsToLaunch(value.process_id, launched) || value.run_token !== token || value.profile_identifier !== identifier || !value.database_ready || !value.app_data_ready || !value.streaming_runtime_ready) throw new Error('Invalid or stale application readiness marker');
+        if (portableRoot && !fs.lstatSync(portableRoot).isDirectory()) {
+          throw new Error('Portable startup did not create an adjacent app-data directory');
+        }
         for (const name of ['app_data_dir', 'app_cache_dir', 'app_config_dir', 'app_local_data_dir']) {
           const location = value[name];
           const expected = name === 'app_cache_dir' && portableRoot ? path.join(portableRoot, 'caches') : portableRoot;
-          if (typeof location !== 'string' || (expected ? path.resolve(location) !== expected : path.basename(location) !== identifier)) {
+          // Rust canonicalizes the executable to an extended-length Windows path.
+          // Compare both forms in the same namespace, including the full cache suffix.
+          const isolated = typeof location === 'string' && (expected
+            ? path.isAbsolute(location) && path.toNamespacedPath(path.resolve(location)) === path.toNamespacedPath(expected)
+            : path.basename(location) === identifier);
+          if (!isolated) {
             throw new Error(`Readiness ${name} is not the isolated Tauri profile`);
           }
         }
