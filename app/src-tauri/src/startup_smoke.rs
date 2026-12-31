@@ -66,6 +66,15 @@ mod desktop {
         if app.config().identifier != smoke.identifier {
             return Err("Smoke profile identity was not applied".into());
         }
+        let portable_root = if app.config().app.app_directories_override.is_some() {
+            Some(
+                tauri::utils::platform::current_exe()
+                    .map_err(|e| e.to_string())?
+                    .with_file_name("app-data"),
+            )
+        } else {
+            None
+        };
         for (name, path) in [
             ("app_data_dir", app.path().app_data_dir()),
             ("app_cache_dir", app.path().app_cache_dir()),
@@ -73,8 +82,16 @@ mod desktop {
             ("app_local_data_dir", app.path().app_local_data_dir()),
         ] {
             let path = path.map_err(|e| format!("Smoke {name} resolver failed: {e}"))?;
-            if path.file_name().and_then(|value| value.to_str()) != Some(smoke.identifier.as_str())
-            {
+            let isolated = if let Some(root) = &portable_root {
+                if name == "app_cache_dir" {
+                    path == root.join("caches")
+                } else {
+                    &path == root
+                }
+            } else {
+                path.file_name().and_then(|value| value.to_str()) == Some(smoke.identifier.as_str())
+            };
+            if !isolated {
                 return Err("Resolved Tauri path is not isolated".into());
             }
         }

@@ -1,3 +1,4 @@
+import { appLogo, isWindowsFork, repositoryUrl } from '../../config/distribution';
 import { signInErrorKey } from './auth/signInError';
 import { AccountScope, usesLegacyStore } from '../../context/AccountScope';
 import { useConfirm } from '../../context/ConfirmContext';
@@ -491,7 +492,7 @@ export function AuthWizard({ onLogin }: { onLogin: () => void }) {
             >
                 <div className="mb-6 text-center">
                     <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center">
-                        <img src="/logo.svg" alt={i18n.t('common.app_title')} className="w-full h-full" />
+                        <img src={appLogo} alt={i18n.t('common.app_title')} className="w-full h-full" />
                     </div>
                     <h1 className="text-app-title font-semibold tracking-[-0.01em] text-app-text">{i18n.t("common.app_title")}</h1>
                     <p className="mt-1 text-metadata text-app-text-secondary">{i18n.t("auth.tagline")}</p>
@@ -605,13 +606,13 @@ export function AuthWizard({ onLogin }: { onLogin: () => void }) {
                 <div className="mt-6 border-t border-app-border-subtle pt-3 text-center">
                     <button type="button" className="quiet-control auth-secondary-action mx-auto px-2" onClick={() => setShowRecovery(true)}>{t('common.offline_files')}</button>
                     {showRecovery && <Suspense fallback={null}><OfflineFileRecovery onClose={() => setShowRecovery(false)} /></Suspense>}
-                    <button
+                    {!isWindowsFork && <button
                         onClick={() => setShowDonate(true)}
                         className="quiet-control auth-secondary-action mx-auto px-2"
                     >
                         <Heart className="w-3.5 h-3.5 text-red-500/80" />
                         {i18n.t("auth.donate")}
-                    </button>
+                    </button>}
                 </div>
             </motion.div>
 
@@ -681,7 +682,7 @@ export function AuthWizard({ onLogin }: { onLogin: () => void }) {
                                 <div className="rounded-control border border-app-border bg-app-surface-sunken/35 p-3">
                                     <p className="text-metadata leading-relaxed text-app-text-secondary">
                                         <button type="button" className="font-semibold text-app-accent underline" aria-label={t('settings.tab_privacy')}
-                                            onClick={() => void open('https://github.com/caamer20/Telegram-Drive/blob/main/PRIVACY.md').catch(() => toast.error(t('common.operation_failed')))}>
+                                            onClick={() => void open(repositoryUrl + '/blob/HEAD/PRIVACY.md').catch(() => toast.error(t('common.operation_failed')))}>
                                             {t('auth_copy.privacy')}
                                         </button>{' '}{t('auth.privacy_note')}
                                     </p>
@@ -702,7 +703,7 @@ export function AuthWizard({ onLogin }: { onLogin: () => void }) {
             </>
 
             <>
-                {showDonate && (
+                {!isWindowsFork && showDonate && (
                     <motion.div
                         data-ui-motion
                         initial={reducedMotion ? false : { opacity: 0 }}

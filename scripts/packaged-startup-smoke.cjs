@@ -28,6 +28,7 @@ async function main() {
     else if (flag === '--args-json') options.args = JSON.parse(process.argv[++i]);
     else if (flag === '--timeout-ms') options.timeout = Number(process.argv[++i]);
     else if (flag === '--run-token') options.token = process.argv[++i];
+    else if (flag === '--portable-profile') options.portableProfile = true;
     else if (flag === '--expected-bundle-type') options.bundleType = process.argv[++i];
     else throw new Error(`Unknown flag ${flag}`);
   }
@@ -36,6 +37,8 @@ async function main() {
   if (options.token !== undefined && !/^[a-fA-F0-9]{32}$/.test(options.token)) throw new Error('Invalid smoke run token');
   if (options.bundleType !== undefined && !['app', 'appimage', 'deb', 'rpm', 'nsis', 'msi'].includes(options.bundleType)) throw new Error('Invalid expected bundle type');
   const executable = fs.realpathSync(options.executable);
+  const portableRoot = options.portableProfile ? path.join(path.dirname(executable), 'app-data') : null;
+  if (portableRoot && fs.existsSync(portableRoot)) throw new Error('Extract the portable package into a fresh directory before smoke testing');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'telegram-drive-packaged-smoke-'));
   fs.chmodSync(root, 0o700);
   // Keep the normal suffix alpha-leading (124 random bits). Explicit numeric
@@ -72,7 +75,11 @@ async function main() {
         const launched = process.platform === 'win32' ? JSON.parse(fs.readFileSync(launchRecord, 'utf8')).process_id : child.pid;
         if (!belongsToLaunch(value.process_id, launched) || value.run_token !== token || value.profile_identifier !== identifier || !value.database_ready || !value.app_data_ready || !value.streaming_runtime_ready) throw new Error('Invalid or stale application readiness marker');
         for (const name of ['app_data_dir', 'app_cache_dir', 'app_config_dir', 'app_local_data_dir']) {
-          if (typeof value[name] !== 'string' || path.basename(value[name]) !== identifier) throw new Error(`Readiness ${name} is not the isolated Tauri profile`);
+          const location = value[name];
+          const expected = name === 'app_cache_dir' && portableRoot ? path.join(portableRoot, 'caches') : portableRoot;
+          if (typeof location !== 'string' || (expected ? path.resolve(location) !== expected : path.basename(location) !== identifier)) {
+            throw new Error(`Readiness ${name} is not the isolated Tauri profile`);
+          }
         }
         ready = value;
         if (options.bundleType && value.bundle_type !== options.bundleType) throw new Error(`Runtime bundle type ${value.bundle_type ?? 'unknown'} does not match ${options.bundleType}`);

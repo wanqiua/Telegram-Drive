@@ -1,24 +1,16 @@
 <div align="center">
 
-<img src="Docs/assets/logo.svg" alt="Telegram Drive logo" width="92">
+<img src="app/public/fork-logo.svg" alt="Drive for Telegram - Wanqiua logo" width="92">
 
-# Telegram Drive
+# Drive for Telegram - Wanqiua
 
-### A local-first file workspace powered by your own Telegram account
+An independent Windows x64 fork of Telegram Drive with compact navigation and updated file selection.
 
-Organize, transfer, preview, stream, sync, and share the files you keep in Saved Messages and Telegram channels—on Windows, macOS, Linux, Android, and Google TV.
-
-[![Latest release](https://img.shields.io/github/v/release/caamer20/Telegram-Drive?display_name=tag&sort=semver)](https://github.com/caamer20/Telegram-Drive/releases/latest)
-[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-blue)](https://github.com/caamer20/Telegram-Drive/releases)
-[![GitHub Downloads (all assets, all releases)](https://img.shields.io/github/downloads/caamer20/Telegram-Drive/total?style=flat)](https://github.com/caamer20/Telegram-Drive/releases)
-[![Release](https://github.com/caamer20/Telegram-Drive/actions/workflows/release.yml/badge.svg)](https://github.com/caamer20/Telegram-Drive/actions/workflows/release.yml)
-[![oosmetrics](https://api.oosmetrics.com/api/v1/badge/achievement/ae8e5a6b-e815-4799-a408-4a59980cf9c8.svg)](https://oosmetrics.com/repo/caamer20/Telegram-Drive)
-[![oosmetrics](https://api.oosmetrics.com/api/v1/badge/achievement/029fb97b-a54a-4566-a1eb-aa1a5039065d.svg)](https://oosmetrics.com/repo/caamer20/Telegram-Drive)
-[![oosmetrics](https://api.oosmetrics.com/api/v1/badge/achievement/2aa6f3f9-fd8a-4523-bd73-6625ee6a948a.svg)](https://oosmetrics.com/repo/caamer20/Telegram-Drive)
-
-[Latest stable desktop release](https://github.com/caamer20/Telegram-Drive/releases/latest) · [Download Android 4.1.3](https://github.com/caamer20/Telegram-Drive/releases/tag/Androidv4.1.3) · [Product website](https://telegram-drive.com/) · [Cameron Amer](https://www.cameronamer.com) · [Changelog](CHANGELOG.md) · [Code Signing Policy](Docs/CODE_SIGNING.md)
+[Windows downloads](https://github.com/wanqiua/Telegram-Drive/releases/latest) · [Build and release guide](Docs/FORK_WINDOWS_RELEASE.md) · [Fork changes and attribution](FORK_NOTICE)
 
 </div>
+
+Based on [Telegram Drive](https://github.com/caamer20/Telegram-Drive), Copyright © 2026 Cameron Amer and contributors, licensed under [GPL-3.0-only](LICENSE). The feature reference below also covers upstream platforms and services.
 
 ![Telegram Drive desktop dashboard](Docs/assets/dashboard.webp)
 
@@ -55,6 +47,10 @@ Telegram Drive turns Telegram's familiar file storage into a focused, desktop-st
 
 ## Download and install
 
+The [fork release](https://github.com/wanqiua/Telegram-Drive/releases/latest) includes a Windows x64 setup executable, a portable ZIP, corresponding source, and SHA-256 checksums. See the [fork Windows guide](Docs/FORK_WINDOWS_RELEASE.md) for runtime and profile details.
+
+### Upstream downloads
+
 [Latest stable desktop release](https://github.com/caamer20/Telegram-Drive/releases/latest) opens the published GitHub release. Choose the asset for your platform below. The source tree can include features still in development for desktop 4.6.0. Android / Google TV **4.1.3** ships separately.
 
 | Platform | Download | Notes |
@@ -68,7 +64,7 @@ Telegram Drive turns Telegram's familiar file storage into a focused, desktop-st
 
 The new desktop workspace adds collections, saved searches, a media timeline, Continue Watching, offline trip packs, transfer activity, storage controls, cleanup, and sync previews. Android 4.1.3 is available for phones, tablets, and TV. Install the signed APK over your existing app to preserve its data and activation.
 
-Desktop release assets also include updater/signature sidecars where applicable. Download installers only from this repository's GitHub Releases page. See the [Linux packaging and rendering guide](Docs/LINUX_PACKAGING.md) for Arch installation, updater ownership, diagnostics, and AppImage safe mode.
+Desktop release assets also include updater/signature sidecars where applicable. Download upstream installers from the upstream release page. See the [Linux packaging and rendering guide](Docs/LINUX_PACKAGING.md) for Arch installation, updater ownership, diagnostics, and AppImage safe mode.
 
 ## First-time setup
 
@@ -361,7 +357,7 @@ Common requirements:
 ### Install and run
 
 ```bash
-git clone https://github.com/caamer20/Telegram-Drive.git
+git clone https://github.com/wanqiua/Telegram-Drive.git
 cd Telegram-Drive/app
 npm ci
 npm run tauri dev
@@ -398,12 +394,11 @@ The application is built with Tauri 2, Rust, React 19, TypeScript, Tailwind CSS 
 
 ## Support and community
 
-- Report reproducible, non-sensitive problems through [GitHub Issues](https://github.com/caamer20/Telegram-Drive/issues).
-- Use [GitHub Discussions](https://github.com/caamer20/Telegram-Drive/discussions) for questions, ideas, and general feedback.
+- Report reproducible, non-sensitive problems through [GitHub Issues](https://github.com/wanqiua/Telegram-Drive/issues).
 - Never include Telegram credentials, session data, payment identifiers, recovery codes, encryption keys, private filenames, or file contents in a public report.
 - For a sensitive security report, follow the private-disclosure guidance in the [Security Policy](SECURITY.md).
 
-Direct cryptocurrency tips help support development but **do not** activate the lifetime ad-free entitlement:
+The following tip addresses fund upstream development. Supporter activation is available separately in supported upstream builds.
 
 <div align="center">
 

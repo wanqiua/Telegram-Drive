@@ -1,0 +1,13 @@
+Drive for Telegram - Wanqiua is a modified Windows distribution of Telegram Drive.
+Upstream source: https://github.com/caamer20/Telegram-Drive
+Copyright © 2026 Cameron Amer and contributors.
+Fork release and corresponding source: https://github.com/wanqiua/Telegram-Drive/releases
+License: GPL-3.0-only. See LICENSE for the full text.
+
+Fork modifications dated 2026-12-31 include Windows navigation and file-selection
+changes, a separate Windows application identity, independent release packaging,
+and fork-specific branding and distribution links. The original project and
+Telegram do not publish or endorse this distribution.
+
+Third-party software retains its own copyright and license terms. See
+THIRD_PARTY_NOTICES.txt in the Windows packages and the notices in the source.

@@ -7,6 +7,9 @@ import { useTranslation } from 'react-i18next';
 import { LANGUAGES, type LanguagePreference } from '../../../../../i18n/languages';
 import { SettingsRow, SettingsStepper, SettingsToggle } from '../SettingsControls';
 import { DesktopBehaviorSettings } from '../DesktopBehaviorSettings';
+import { openUrl } from '@tauri-apps/plugin-opener';
+import { isWindowsFork } from '../../../../../config/distribution';
+import { RELEASES_URL } from '../../../../../services/installationInfo';
 import { useUpdates } from '../../../../../context/UpdateContext';
 import { useMotionPolicy } from '../../../../../context/MotionContext';
 import { LazyFeatureBoundary } from '../../../../shared/LazyFeatureBoundary';
@@ -35,6 +38,14 @@ export default function GeneralSettingsTab({ showGeneralAdvanced, openAdvanced, 
     } = useUpdates();
 
     const handleCheckForUpdates = useCallback(async () => {
+        if (isWindowsFork) {
+            try {
+                await openUrl(RELEASES_URL);
+            } catch {
+                toast.error(t('common.operation_failed'));
+            }
+            return;
+        }
         const result = await checkForUpdates();
         if (result.error) {
             if (result.error.includes('dev') || result.error.includes('no current version')) {
@@ -178,7 +189,7 @@ export default function GeneralSettingsTab({ showGeneralAdvanced, openAdvanced, 
                             <div>
                                 <p className="text-sm text-telegram-text font-medium">{t('settings.check_for_updates')}</p>
                                 <p className="text-xs text-telegram-subtext">
-                                    {updateVersion ? t('settings.update_available', { version: updateVersion }) : t('settings.check_updates_desc')}
+                                    {isWindowsFork ? new URL(RELEASES_URL).host : updateVersion ? t('settings.update_available', { version: updateVersion }) : t('settings.check_updates_desc')}
                                 </p>
                             </div>
                         </div>

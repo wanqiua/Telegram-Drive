@@ -8,7 +8,10 @@
 use keyring::Entry;
 
 #[cfg(not(target_os = "android"))]
-const KEYRING_SERVICE: &str = "com.cameronamer.telegramdrive.telegram-api";
+const KEYRING_SERVICE: &str = match option_env!("TELEGRAM_DRIVE_FORK_TELEGRAM_API_KEYRING") {
+    Some(service) => service,
+    None => "com.cameronamer.telegramdrive.telegram-api",
+};
 const API_HASH_ACCOUNT: &str = "api-hash-v1";
 
 #[cfg(not(target_os = "android"))]

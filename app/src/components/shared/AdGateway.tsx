@@ -4,6 +4,7 @@ import { load } from '@tauri-apps/plugin-store';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { usePlatform } from '../../hooks/usePlatform';
+import { appLogo } from '../../config/distribution';
 import { openSponsorLink } from '../../services/sponsorLinks';
 
 export const AD_GATEWAY_PASSED_KEY = 'ad_gateway_passed';
@@ -80,7 +81,7 @@ export function AdGateway({ onContinue }: AdGatewayProps) {
               {t('ads.browser_note')}
             </p>
           </div>
-          <img src="/logo.svg" className="h-11 w-11 shrink-0" alt={t('common.app_title')} />
+          <img src={appLogo} className="h-11 w-11 shrink-0" alt={t('common.app_title')} />
         </div>
 
         <button

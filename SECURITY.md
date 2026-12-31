@@ -4,7 +4,7 @@ Telegram Drive handles Telegram sessions, local file access, optional encryption
 
 ## Report a vulnerability privately
 
-Do not open a public GitHub issue for a vulnerability or suspected credential exposure. Contact the maintainer through [cameronamer.com](https://www.cameronamer.com) to arrange private disclosure.
+Do not open a public GitHub issue for a vulnerability or suspected credential exposure. For Drive for Telegram - Wanqiua, use [GitHub private vulnerability reporting](https://github.com/wanqiua/Telegram-Drive/security/advisories/new). For an upstream build, see the [upstream security policy](https://github.com/caamer20/Telegram-Drive/blob/main/SECURITY.md).
 
 Include only the information needed to understand the report:
 
@@ -26,7 +26,7 @@ Never send Telegram API credentials, login codes, session data, phone numbers, f
 
 ## Public bug reports
 
-Non-sensitive reliability and usability issues can be reported through [GitHub Issues](https://github.com/caamer20/Telegram-Drive/issues). Before posting, remove identifiers, private filenames, paths, file contents, credentials, payment information, and recovery material.
+Non-sensitive reliability and usability issues can be reported through [GitHub Issues](https://github.com/wanqiua/Telegram-Drive/issues). Before posting, remove identifiers, private filenames, paths, file contents, credentials, payment information, and recovery material.
 
 For the application's data handling and local-server model, read the [Privacy Policy](PRIVACY.md), [REST API reference](REST_API_Documentation.md), and [WebDAV guide](WEBDAV_GUIDE.md). Maintainers changing the supporter path must also preserve the [$5 lifetime supporter license invariants](SUPPORTER_LICENSE_INVARIANTS.md).
 
@@ -34,6 +34,8 @@ See [TDENC2 format and review boundaries](Docs/TDENC2_FORMAT.md) and the [recove
 
 ## Release provenance
 
-After downloading a release artifact, compare its SHA-256 with the same release's `SHA256SUMS.txt`, then run `gh attestation verify ./ARTIFACT --repo caamer20/Telegram-Drive`. Inspect the verified workflow and tag/ref for the intended release. Refuse installation if verification fails or identifies an unexpected producer. See the [release-notes template](Docs/RELEASE_NOTES_TEMPLATE.md). Preflight accepts `--verify-attestation FILE --attestation-repo OWNER/REPO`; no published artifact verification has been run for this tree.
+For the independent Windows builds, compare the downloaded file with the SHA-256 in the same fork release and review the linked source commit. These Windows packages are unsigned.
+
+For upstream release artifacts, compare the file’s SHA-256 with the same release's `SHA256SUMS.txt`, then run `gh attestation verify ./ARTIFACT --repo caamer20/Telegram-Drive`. Inspect the verified workflow and tag/ref for the intended release. Refuse installation if verification fails or identifies an unexpected producer. See the [release-notes template](Docs/RELEASE_NOTES_TEMPLATE.md). Preflight accepts `--verify-attestation FILE --attestation-repo OWNER/REPO`; no published artifact verification has been run for this tree.
 
 The maintainer coordinates containment, recovery and release decisions using the [incident and release recovery playbook](Docs/INCIDENT_AND_RELEASE_RECOVERY.md).

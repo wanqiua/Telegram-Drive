@@ -42,6 +42,7 @@ import { useTvSpatialNavigation } from "./hooks/useTvSpatialNavigation";
 import { ensureLanguageResource } from "./i18n";
 import { publishNativeLanguage } from "./services/nativeLanguage";
 import { useSupporter } from "./context/SupporterContext";
+import { appLogo } from './config/distribution';
 import { shouldShowSponsorContent } from "./services/supporterVisibility";
 
 type AuthStatus = "loading" | "authenticated" | "unauthenticated" | "sponsor-check" | "ad-gateway";
@@ -246,7 +247,7 @@ function AppContent() {
     return (
       <main className="h-screen w-screen flex items-center justify-center bg-telegram-bg">
         <div className="flex w-full max-w-sm flex-col items-center gap-5 px-8" role="status" aria-live="polite">
-          <img src="/logo.svg" className="w-16 h-16" alt={i18n.t("common.app_title")} />
+          <img src={appLogo} className="w-16 h-16" alt={i18n.t("common.app_title")} />
           <div className="w-full text-center">
             <p className="text-sm font-semibold text-telegram-text">{t(`runtime.startup_${visibleProgress.stage}_label`)}</p>
             <p className="mt-1 text-xs text-telegram-subtext">{t(`runtime.startup_${visibleProgress.stage}_detail`)}</p>

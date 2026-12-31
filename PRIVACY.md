@@ -4,6 +4,8 @@ Last updated: August 29, 2026
 
 Telegram Drive is a local-first desktop and Android client. It does not operate a file-storage or Telegram account service and does not sell personal information. The optional supporter feature in supported desktop and Android builds uses a narrowly scoped verification service described below.
 
+For Drive for Telegram - Wanqiua, Windows Credential Manager stores secure credentials in a separate namespace. The portable build stores application files next to its executable. The independent Windows releases do not connect to the upstream supporter verification service. Upstream sponsor placements use the data flows described below.
+
 ## Data stored on your device
 
 Application settings, transfer queues, cached thumbnails and previews, local activity flags, and encrypted vault material are stored locally. Cache controls in Settings can remove cached media without deleting files stored in Telegram.
@@ -40,4 +42,4 @@ PayPal processes the payment under PayPal's own terms and privacy policy. Cloudf
 
 Users can clear caches, disable crash reporting, stop local servers, revoke share links, lock the encryption vault, and remove local settings. Files stored in Telegram remain governed by the user's Telegram account until the user deletes them. Payment records that must be retained for fraud prevention, entitlement enforcement, refunds, disputes, accounting, or legal obligations are kept only as long as reasonably necessary for those purposes.
 
-Security reports should not include credentials or private file data. Contact the maintainer through [cameronamer.com](https://www.cameronamer.com) to arrange private disclosure.
+Security reports should not include credentials or private file data. See the [Security Policy](SECURITY.md) for private reporting.

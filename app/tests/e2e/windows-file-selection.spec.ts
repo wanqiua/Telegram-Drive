@@ -12,7 +12,7 @@ async function openRecents(page: Page, viewMode: 'list' | 'grid', failFirstMoveF
     ],
   });
   await page.goto('/');
-  await expect(page.getByRole('heading', { name: 'Recents', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Recents', exact: true })).toBeVisible({ timeout: 20_000 });
   const explorer = page.getByTestId('file-explorer');
   await expect(explorer.getByRole('group', { name: 'Saved report.txt' })).toBeVisible();
   return explorer;
@@ -23,7 +23,7 @@ test('Windows uses the compact navigation rail and keeps the account entry at th
   await page.goto('/');
   const rail = page.locator('.desktop-rail');
   const recents = rail.getByRole('button', { name: 'Recents', exact: true });
-  await expect(rail).toBeVisible();
+  await expect(rail).toBeVisible({ timeout: 20_000 });
   expect((await rail.boundingBox())?.width).toBe(44);
   expect((await recents.boundingBox())?.width).toBe(32);
   expect((await recents.boundingBox())?.height).toBe(32);

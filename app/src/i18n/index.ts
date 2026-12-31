@@ -1,5 +1,6 @@
 import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
+import { forkAppName, isWindowsFork } from '../config/distribution';
 import {unpackCatalog} from './packedCatalog';
 
 // Translation catalogs are data, not executable JavaScript. Only the selected
@@ -43,6 +44,7 @@ export async function ensureLanguageResource(language: string, signal?: AbortSig
       if(controller.signal.aborted)throw new Error('Language request cancelled');
       if (!i18n.hasResourceBundle(language, 'translation')) {
         i18n.addResourceBundle(language, 'translation', resource, true, true);
+        if (isWindowsFork) i18n.addResource(language, 'translation', 'common.app_title', forkAppName);
       }
       } finally {window.clearTimeout(deadline);signal?.removeEventListener('abort',cancel);}
     })();

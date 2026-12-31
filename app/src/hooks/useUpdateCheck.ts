@@ -3,6 +3,7 @@ import type { Update } from '@tauri-apps/plugin-updater';
 import type { UpdateInstallPhase } from '../services/updateReliability';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { getInstallationInfo, RELEASES_URL } from '../services/installationInfo';
+import { isWindowsFork } from '../config/distribution';
 import { useSettings } from '../context/SettingsContext';
 import { INITIAL_UPDATE_CHECK_DELAY_MS, UPDATE_RECHECK_INTERVAL_MS } from '../services/updatePolicy';
 
@@ -44,9 +45,10 @@ export function useUpdateCheck() {
     const checkGeneration = useRef(0);
     const lastCheckAt = useRef(0);
     const { settings, isLoaded } = useSettings();
-    const automaticChecks = isLoaded && settings.autoUpdate !== false;
+    const automaticChecks = !isWindowsFork && isLoaded && settings.autoUpdate !== false;
 
     const checkForUpdates = useCallback((): Promise<UpdateCheckResult> => {
+        if (isWindowsFork) return Promise.resolve({ version: null, error: null });
         if (checkPromise.current) return checkPromise.current;
         if (installPromise.current) return Promise.resolve({ version: currentVersion.current, error: null });
 

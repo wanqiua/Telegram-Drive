@@ -1,3 +1,4 @@
+import { appLogo } from '../../../config/distribution';
 import { isWindowsPlatform } from '../../../utils/platform';
 import { sanitizeDisplayName } from '../../../utils/displayName';
 import i18n from '../../../i18n';
@@ -251,7 +252,7 @@ export function Sidebar({
                 style={{ display: !windows || pane === 'folders' ? 'flex' : 'none', width: collapsed ? quietMetrics.sidebarWidth.collapsed : quietMetrics.sidebarWidth.expanded }}>
             {!windows && <div className={`desktop-chrome-row ${collapsed ? 'flex-col justify-center gap-px' : 'justify-between'}`}>
                 <div className="flex items-center gap-2">
-                    <img src="/logo.svg" className={collapsed ? 'h-[22px] w-[22px]' : 'h-6 w-6'} alt={i18n.t('common.app_title')} />
+                    <img src={appLogo} className={collapsed ? 'h-[22px] w-[22px]' : 'h-6 w-6'} alt={i18n.t('common.app_title')} />
                     {!collapsed && (
                         <span className="text-app-title font-semibold tracking-[-0.01em] text-app-text">{t('common.app_title')}</span>
                     )}
