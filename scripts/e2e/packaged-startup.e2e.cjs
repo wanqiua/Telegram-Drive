@@ -58,7 +58,7 @@ test('Windows portable launcher rejects unsigned dependencies using its own host
   });
   assert.ifError(result.error);
   assert.equal(result.status, 1, result.stdout);
-  assert.match(result.stderr, /does not have a\s+valid Microsoft signature/, result.stderr);
+  assert.match(result.stderr.replace(/\s+/g, ' '), /The bundled vc_redist\.x64\.exe does not have a valid Microsoft signature\./, result.stderr);
   assert.doesNotMatch(result.stderr, /ForeignSecurityModuleMustNotLoad/);
 });
 test('early exit keeps the startup failure and reaps surviving descendants before cleanup', t => {
