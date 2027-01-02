@@ -5,6 +5,7 @@ import type { SyncPair, SyncStatus } from '../../src/types/sync';
  * These browser journeys do not validate SQLite, Keychain, or Telegram cryptography.
  */
 export async function desktopFixture(page: Page, options: {
+  windowsUpdate?: { version: string | null; failCheck?: boolean; failInstall?: boolean };
   exerciseFolderMutations?: boolean;
   pickedUploadPaths?: string[];
   syncPairs?: SyncPair[];
@@ -287,6 +288,14 @@ export async function desktopFixture(page: Page, options: {
         convertFileSrc: (path: string) => path,
         invoke: async (command: string, args: any = {}) => {
           state.calls.push({ command, args });
+          if (command === 'cmd_check_windows_update') {
+            if (options.windowsUpdate?.failCheck) throw new Error('GitHub unavailable');
+            return options.windowsUpdate?.version ?? null;
+          }
+          if (command === 'cmd_install_windows_update') {
+            if (options.windowsUpdate?.failInstall) throw new Error('Integrity check failed');
+            return;
+          }
           try {
           if (command === 'plugin:event|listen') { const id = nextId++; listeners.set(id, { event: args.event, handler: args.handler }); return id; }
           if (command === 'plugin:event|unlisten') { listeners.delete(args.eventId); return; }

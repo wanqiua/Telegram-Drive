@@ -1364,6 +1364,10 @@ impl Driver {
 
     async fn dispatch(&mut self, request: Value) -> Result<Value, String> {
         let command = text(&request, "command")?.to_owned();
+        #[cfg(windows)]
+        if command == "windows_update" {
+            return crate::windows_update::fixture(&self.root, &request).await;
+        }
         if command == "split_upload_start" {
             return on_heap(|| self.split_upload_start(request)).await;
         }

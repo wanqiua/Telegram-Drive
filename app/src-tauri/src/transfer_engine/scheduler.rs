@@ -3,11 +3,9 @@ use super::*;
 
 impl TransferEngine {
     pub(super) async fn schedule_once(self: &Arc<Self>) -> Option<i64> {
-        if self.shutting_down.load(Ordering::Acquire) {
-            return None;
-        }
         let _mutation = self.mutation_lock.lock().await;
-        if self.profile_paused.load(Ordering::Acquire) {
+        if self.shutting_down.load(Ordering::Acquire) || self.profile_paused.load(Ordering::Acquire)
+        {
             return None;
         }
         // Failed final checkpoints retry metadata only, never the external operation.

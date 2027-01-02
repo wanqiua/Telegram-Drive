@@ -2,34 +2,35 @@
 param(
   [string]$BundleDirectory = 'app/src-tauri/target/release/bundle/nsis',
   [switch]$InspectOnly,
-  [switch]$OfflineDependencies
+  [switch]$ForkWindows
 )
 $ErrorActionPreference = 'Stop'
 $installers = @(Get-ChildItem -Path $BundleDirectory -Filter '*-setup.exe' -File)
 if ($installers.Count -eq 0) { throw 'No packaged NSIS installer found.' }
 $sevenZip = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
-$webviewInstaller = if ($OfflineDependencies) { 'MicrosoftEdgeWebView2RuntimeInstaller.exe' } else { 'MicrosoftEdgeWebview2Setup.exe' }
+$webviewInstaller = 'MicrosoftEdgeWebview2Setup.exe'
 foreach ($installer in $installers) {
   $inspectionRoot = Join-Path $env:TEMP ('telegram-drive-dependency-smoke-' + [guid]::NewGuid().ToString('N'))
   try {
     New-Item -ItemType Directory -Path $inspectionRoot | Out-Null
     $filters = @('-ir!vc_redist.x64.exe', "-ir!$webviewInstaller")
-    if ($OfflineDependencies) { $filters = @() }
+    if ($ForkWindows) { $filters = @() }
     & $sevenZip x -y "-o$inspectionRoot" @filters -- $installer.FullName | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'Could not extract the packaged Windows dependencies.' }
-    foreach ($name in @('vc_redist.x64.exe', $webviewInstaller)) {
-      $files = @(Get-ChildItem -LiteralPath $inspectionRoot -Filter $name -Recurse -File)
-      if ($files.Count -ne 1) { throw "Expected one bundled $name, found $($files.Count)." }
-      $signature = Get-AuthenticodeSignature -LiteralPath $files[0].FullName
-      if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '\ACN=Microsoft Corporation(?:,|\z)') {
-        throw "The packaged $name lacks a valid Microsoft signature."
-      }
-    }
-    if ($OfflineDependencies) {
+    if ($ForkWindows) {
       & node (Join-Path $PSScriptRoot 'verify-fork-package.cjs') (Join-Path $inspectionRoot 'app.exe') installer
       if ($LASTEXITCODE -ne 0) { throw 'Windows installer content verification failed.' }
+    } else {
+      foreach ($name in @('vc_redist.x64.exe', $webviewInstaller)) {
+        $files = @(Get-ChildItem -LiteralPath $inspectionRoot -Filter $name -Recurse -File)
+        if ($files.Count -ne 1) { throw "Expected one bundled $name, found $($files.Count)." }
+        $signature = Get-AuthenticodeSignature -LiteralPath $files[0].FullName
+        if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '\ACN=Microsoft Corporation(?:,|\z)') {
+          throw "The packaged $name lacks a valid Microsoft signature."
+        }
+      }
+      Write-Host "Verified embedded Microsoft runtime installers in $($installer.Name)."
     }
-    Write-Host "Verified embedded Microsoft runtime installers in $($installer.Name)."
   } finally {
     if (Test-Path -LiteralPath $inspectionRoot) { Remove-Item -LiteralPath $inspectionRoot -Recurse -Force }
   }

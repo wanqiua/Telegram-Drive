@@ -1,8 +1,8 @@
-import { appLogo, forkCommit, forkReleases, forkRevision, isWindowsFork } from '../../../../config/distribution';
+import { appLogo, forkCommit, forkRevision, isWindowsFork } from '../../../../config/distribution';
+import { WindowsUpdateSettings } from '../../WindowsUpdates';
 import {useTranslation} from 'react-i18next';
 import { useEffect, useState } from 'react';
 import { Cloud, Database, Globe, HardDrive, Shield, Zap, Clipboard, Loader2, RefreshCw, Upload, Download } from 'lucide-react';
-import { open } from '@tauri-apps/plugin-shell';
 import { toast } from 'sonner';
 import type { TFunction } from 'i18next';
 import { EncryptionSettingsSection } from '../../../shared/EncryptionSettingsSection';
@@ -226,12 +226,7 @@ export function AboutSettingsTab({ appVersion, diagnosticsLoading, t, onCopyDiag
             v{appVersion}{isWindowsFork && forkRevision && forkCommit && '-' + forkRevision + ' · ' + forkCommit}
           </p>
         </div>
-        {isWindowsFork && (
-          <button type="button" className="text-sm text-telegram-primary hover:underline"
-            onClick={() => void open(forkReleases).catch(() => toast.error(t('common.operation_failed')))}>
-            {t('settings.check_for_updates')}
-          </button>
-        )}
+        {isWindowsFork && <WindowsUpdateSettings />}
         <div className="h-px w-12 bg-telegram-border" />
         <button onClick={onCopyDiagnostics} disabled={diagnosticsLoading} className="flex items-center gap-1.5 rounded-lg border border-telegram-border bg-telegram-hover px-3 py-1.5 text-xs font-medium text-telegram-subtext transition hover:bg-telegram-border/30 hover:text-telegram-text disabled:opacity-50">
           {diagnosticsLoading ? <Loader2 className="h-3 w-3 animate-spin" /> : <Clipboard className="h-3 w-3" />}

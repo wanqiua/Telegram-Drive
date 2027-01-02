@@ -1,30 +1,41 @@
-// Verify the extracted executable and sidecars, including the assets Tauri embedded.
+// Verify the complete extracted distribution, including assets embedded by Tauri.
 const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { brotliDecompressSync } = require('node:zlib');
-const { execFileSync } = require('node:child_process');
 const { verifyBuild } = require('../app/scripts/e2e-build-provenance.cjs');
-const media = require('../dependency-policy/windows-ffmpeg.json');
 const app = path.resolve(__dirname, '../app');
 const [executablePath, kind] = process.argv.slice(2);
 if (!['installer', 'portable'].includes(kind)) throw new Error('Expected installer or portable');
 const directory = path.dirname(path.resolve(executablePath));
 const sha256 = data => createHash('sha256').update(data).digest('hex');
 
-for (const [name, digest] of Object.entries(media.files)) {
-  const file = path.join(directory, name);
-  if (sha256(fs.readFileSync(file)) !== digest) throw new Error('Bad packaged media file: ' + name);
+// Inspect the complete extracted payload, including NSIS plugin resources.
+const allowed = new Set([path.basename(executablePath), 'LICENSE', 'FORK_NOTICE', 'THIRD_PARTY_NOTICES.txt']);
+if (kind === 'portable') {
+  for (const name of ['Start.cmd', 'Start.ps1', 'FORK_WINDOWS_RELEASE.md']) allowed.add(name);
+} else {
+  allowed.add(path.join('$PLUGINSDIR', 'Start.ps1'));
+  allowed.add(path.join('$PLUGINSDIR', 'nsExec.dll'));
 }
-for (const tool of ['ffmpeg.exe', 'ffprobe.exe']) {
-  const version = execFileSync(path.join(directory, tool), ['-version'], {
-    cwd: directory, env: { ...process.env, PATH: process.env.SystemRoot + '/System32' },
-    encoding: 'utf8', timeout: 15000, windowsHide: true,
-  });
-  if (!version.startsWith(path.parse(tool).name + ' version 9.1-')) throw new Error('Unexpected ' + tool);
+for (const name of allowed) {
+  if (!fs.statSync(path.join(directory, name)).isFile()) throw new Error('Missing package file: ' + name);
+}
+if (kind === 'installer') {
+  // The Windows installer uses NSIS helpers for the wizard and prerequisite checks.
+  allowed.add('$PLUGINSDIR');
+  allowed.add('uninstall.exe');
+  for (const file of ['System.dll', 'modern-wizard.bmp', 'nsDialogs.dll', 'nsis_tauri_utils.dll',
+    'StartMenu.dll']) allowed.add(path.join('$PLUGINSDIR', file));
+}
+for (const name of fs.readdirSync(directory, { recursive: true })) {
+  if (!allowed.has(name)) throw new Error('Unexpected Windows package dependency or file: ' + name);
 }
 
 const exe = fs.readFileSync(executablePath);
+if (!exe.includes('https://api.github.com/repos/wanqiua/Telegram-Drive')) {
+  throw new Error('Missing Windows fork update endpoint.');
+}
 const identifier = 'io.github.wanqiua.telegramdrive' + (kind === 'portable' ? '.portable' : '');
 for (const service of ['telegram-api', 'proxy']) {
   if (!exe.includes(identifier + '.' + service)) throw new Error('Incorrect credential namespace for ' + kind);
@@ -67,4 +78,4 @@ if ([...invoked].some(command => command.includes('supporter') || command === 'c
   throw new Error('Retired supporter or crash reporting code in packaged build');
 }
 console.log('[Windows ' + kind + '] ' + scripts.length + ' embedded scripts, ' + required.length +
-  ' feature commands and media tools verified. Build ' + proof.artifactHash);
+  ' feature commands and dependency-free package contents verified. Build ' + proof.artifactHash);

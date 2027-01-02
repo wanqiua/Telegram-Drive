@@ -1,4 +1,5 @@
-import { appLogo } from './config/distribution';
+import { appLogo, isWindowsFork } from './config/distribution';
+import { WindowsUpdates } from './components/desktop/WindowsUpdates';
 import React, { useState, useEffect, Suspense } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { load } from "@tauri-apps/plugin-store";
@@ -251,6 +252,8 @@ function App() {
         <Suspense fallback={<div className="h-screen bg-app-canvas" />}>
           <DesignGallery />
         </Suspense>
+      ) : isWindowsFork ? (
+        <WindowsUpdates><AppContent /></WindowsUpdates>
       ) : (
         <AppContent />
       )}

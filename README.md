@@ -1,3 +1,5 @@
+**Windows x64 · Wanqiua** — [Installer and portable ZIP](https://github.com/wanqiua/Telegram-Drive/releases) · [Prerequisites, updates and build instructions](Docs/FORK_WINDOWS_RELEASE.md). Setup downloads missing Microsoft runtimes on demand. Use Settings → About for updates.
+
 <div align="center">
 
 <img src="Docs/assets/logo.svg" alt="Telegram Drive logo" width="92">
@@ -59,7 +61,7 @@ Telegram Drive turns Telegram's familiar file storage into a focused, desktop-st
 
 | Platform | Download | Notes |
 | --- | --- | --- |
-| **Windows x64** | Windows installer (`_x64-setup.exe`) | Includes the required Microsoft Visual C++ runtime setup |
+| **Windows x64** | [Wanqiua installer or portable ZIP](https://github.com/wanqiua/Telegram-Drive/releases) | Downloads missing Microsoft runtimes on demand |
 | **macOS — Apple Silicon** | Apple Silicon disk image (`_aarch64.dmg`) | For M-series Macs |
 | **macOS — Intel** | Intel disk image (`_x64.dmg`) | For Intel-based Macs |
 | **Linux x64** | AppImage, Debian (`.deb`), RPM (`.rpm`) or Arch (`.pkg.tar.zst`) | Choose your distribution. Arch updates remain managed by pacman. |
@@ -355,7 +357,7 @@ cd app
 npm run tauri build
 ```
 
-On Windows, the build scripts download and validate Microsoft's signed Visual C++ Redistributable before creating the NSIS installer.
+The default Windows build checks for Microsoft's Visual C++ x64 and WebView2 runtimes during setup and downloads missing components from Microsoft.
 
 ### Validation
 

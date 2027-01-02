@@ -90,6 +90,9 @@ mod upload_order;
 mod multipart_surfaces;
 #[path = "native_e2e/transfer_activity.rs"]
 mod transfer_activity;
+#[cfg(windows)]
+#[path = "native_e2e/windows_update.rs"]
+mod windows_update;
 
 struct Fixture(PathBuf);
 impl Fixture {

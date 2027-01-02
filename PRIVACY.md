@@ -1,6 +1,6 @@
 # Telegram Drive Privacy Policy
 
-Last updated: December 18, 2026
+Last updated: January 2, 2027
 
 Telegram Drive is a local-first desktop and Android client. It does not operate a file-storage or Telegram account service and does not sell personal information.
 
@@ -13,6 +13,10 @@ Application settings, transfer queues, cached thumbnails and previews, local act
 Authentication and file operations connect directly to Telegram using credentials supplied by the user. Folders are represented by private Telegram channels. Telegram receives the messages and file bytes necessary to provide those operations, subject to Telegram's own terms and privacy policy.
 
 The Telegram API hash is stored in the desktop operating-system credential manager or Android Keystore, separately from ordinary JSON settings. A legacy plaintext API hash is retained only until secure migration succeeds. The non-secret API ID and Telegram session database remain in the application's local data directory.
+
+## Windows fork updates
+
+Drive for Telegram - Wanqiua checks the public GitHub release list at startup and every six hours. GitHub receives ordinary HTTPS request information, including the connection IP address and an application user agent. Version comparison happens locally. Choosing Update & Restart requests the corresponding Windows release asset from GitHub. Settings → About controls automatic checks on this device. If the Microsoft runtimes are missing, Windows setup or the portable launcher downloads them from Microsoft.
 
 ## Local sharing servers
 

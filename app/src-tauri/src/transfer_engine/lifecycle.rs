@@ -188,6 +188,21 @@ impl TransferEngine {
         self.changes.notify_waiters();
     }
 
+    // Keep a new claim from racing the updater's final idle check and exit handoff.
+    #[cfg(windows)]
+    pub(crate) async fn lock_idle_for_update(
+        &self,
+    ) -> Result<tokio::sync::MutexGuard<'_, ()>, &'static str> {
+        let guard = self.mutation_lock.lock().await;
+        if self.profile_paused.load(Ordering::Acquire)
+            || !self.active.lock().await.is_empty()
+            || !self.pending_commits.lock().await.is_empty()
+        {
+            return Err("transfers");
+        }
+        Ok(guard)
+    }
+
     pub fn begin_shutdown(&self) {
         self.shutting_down.store(true, Ordering::Release);
         self.notify.notify_one();

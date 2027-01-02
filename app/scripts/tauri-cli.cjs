@@ -48,17 +48,10 @@ function prepareWindowsRuntime() {
   }
 }
 
-if (process.platform === 'win32' && args[0] === 'build') {
-  // Tauri validates configured bundle resources while compiling, including
-  // --no-bundle smoke builds, so the runtime must exist for every build.
+// Only the explicit upstream signing profile bundles the VC++ installer.
+if (process.platform === 'win32' && args[0] === 'build' &&
+    args.some(argument => argument.endsWith('tauri.windows.release.conf.json'))) {
   prepareWindowsRuntime();
-
-  const hasCustomConfig = args.some(
-    (argument) => argument === '--config' || argument.startsWith('--config='),
-  );
-  if (!hasCustomConfig) {
-    args.push('--config', 'src-tauri/tauri.windows.release.conf.json');
-  }
 }
 
 const cliPackagePath = path.join(

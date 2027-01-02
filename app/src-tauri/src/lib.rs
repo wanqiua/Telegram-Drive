@@ -68,6 +68,8 @@ mod traffic;
 pub mod transfer_engine;
 mod transfer_rate;
 pub mod vpn_optimizer;
+#[cfg(windows)]
+mod windows_update;
 
 use tauri::Manager;
 
@@ -618,6 +620,10 @@ pub fn run() {
     let app = builder
         .setup(move |app| bootstrap::setup(app, stream_token, server_handle_for_setup))
         .invoke_handler(tauri::generate_handler![
+            #[cfg(windows)]
+            windows_update::cmd_check_windows_update,
+            #[cfg(windows)]
+            windows_update::cmd_install_windows_update,
             file_inventory::cmd_touch_file_inventory,
             workspace::storage::cmd_storage_read,
             workspace::storage::cmd_storage_limits,

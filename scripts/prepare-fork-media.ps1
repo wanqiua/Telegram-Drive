@@ -8,7 +8,7 @@ $staging = Join-Path $root 'app/src-tauri/target/fork-windows'
 $media = Join-Path $staging 'media'
 New-Item -ItemType Directory -Force -Path $media | Out-Null
 
-# Pin the WinGet Gyan.FFmpeg.Shared x64 archive and the individual files used by both packages.
+# Verify the WinGet Gyan.FFmpeg.Shared x64 archive and files used by native media journeys.
 if (!$MediaTools) {
     $archive = Join-Path $staging 'ffmpeg-9.1-full_build-shared.zip'
     if (!(Test-Path -LiteralPath $archive) -or (Get-FileHash $archive).Hash -ine $policy.sha256) {

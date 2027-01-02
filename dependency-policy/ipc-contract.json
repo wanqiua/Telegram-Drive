@@ -6,6 +6,10 @@
   ],
   "sources": [
     {
+      "path": "app/src/components/desktop/WindowsUpdates.tsx",
+      "targets": ["windows"]
+    },
+    {
       "path": "app/src/components/desktop/DesktopDashboard.tsx"
     },
     {
@@ -76,6 +80,8 @@
     }
   ],
   "staticCommands": [
+    "cmd_check_windows_update",
+    "cmd_install_windows_update",
     "cmd_assign_folder_to_group",
     "cmd_auth_cancel_code",
     "cmd_auth_check_password",
@@ -157,6 +163,8 @@
     "cmd_zip_folder"
   ],
   "requiredWindowsCommands": [
+    "cmd_check_windows_update",
+    "cmd_install_windows_update",
     "cmd_edit_file_tags",
     "cmd_get_file_tag_values",
     "cmd_get_tag_state",

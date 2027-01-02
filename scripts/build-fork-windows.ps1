@@ -1,8 +1,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [ValidatePattern('^r[1-9][0-9]*$')][string]$Revision = 'r9',
-    [string]$MediaTools,
+    [ValidatePattern('^r[1-9][0-9]*$')][string]$Revision = 'r10',
     [ValidatePattern('^[0-9a-f]{7,40}$')][string]$SourceCommit
 )
 
@@ -25,12 +24,9 @@ $output = $destination + '.building-' + [guid]::NewGuid().ToString('N')
 New-Item -ItemType Directory -Path $output | Out-Null
 $app = Join-Path $root 'app'
 $tauriRoot = Join-Path $app 'src-tauri'
-& (Join-Path $app 'scripts/prepare-windows-runtime.ps1')
 $release = Join-Path $tauriRoot 'target/x86_64-pc-windows-msvc/release'
 $version = (Get-Content -Raw (Join-Path $app 'package.json') | ConvertFrom-Json).version
 $prefix = "Telegram-Drive_${version}-${Revision}_Windows-x64"
-& (Join-Path $PSScriptRoot 'prepare-fork-media.ps1') -MediaTools $MediaTools
-$media = Join-Path $tauriRoot 'target/fork-windows/media'
 $notices = Join-Path $tauriRoot 'target/fork-windows/THIRD_PARTY_NOTICES.txt'
 New-Item -ItemType Directory -Force (Split-Path -Parent $notices) | Out-Null
 node (Join-Path $PSScriptRoot 'collect-fork-windows-notices.cjs') $notices
@@ -71,7 +67,7 @@ try {
     foreach ($entry in @('app.exe', 'LICENSE', 'FORK_NOTICE', 'THIRD_PARTY_NOTICES.txt')) {
         if ($listing -notmatch [regex]::Escape($entry)) { throw "NSIS archive is missing $entry." }
     }
-    & (Join-Path $PSScriptRoot 'smoke-windows-package.ps1') -BundleDirectory $output -InspectOnly -OfflineDependencies
+    & (Join-Path $PSScriptRoot 'smoke-windows-package.ps1') -BundleDirectory $output -InspectOnly -ForkWindows
 
     foreach ($service in $credentialServices.GetEnumerator()) {
         Set-Item "Env:TELEGRAM_DRIVE_FORK_$($service.Key)_KEYRING" "io.github.wanqiua.telegramdrive.portable.$($service.Value)"
@@ -85,12 +81,7 @@ try {
         Copy-Item -LiteralPath (Join-Path $root $file) -Destination $portable
     }
     Copy-Item -LiteralPath $notices -Destination $portable
-    Copy-Item -Path (Join-Path $media '*') -Destination $portable
     Copy-Item -Path (Join-Path $PSScriptRoot 'fork-portable/Start.*') -Destination $portable
-    $dependencies = Join-Path $portable 'dependencies'
-    New-Item -ItemType Directory -Path $dependencies | Out-Null
-    Copy-Item -LiteralPath (Join-Path $tauriRoot 'resources/vc_redist.x64.exe') -Destination $dependencies
-    & $sevenZip e -y "-o$dependencies" '-ir!MicrosoftEdgeWebView2RuntimeInstaller.exe' -- $installer | Out-Host
     & $sevenZip a -tzip -mx=3 (Join-Path $output "$prefix-portable.zip") (Join-Path $portable '*') | Out-Host
     & (Join-Path $PSScriptRoot 'smoke-fork-portable.ps1') -Archive (Join-Path $output "$prefix-portable.zip") -InspectOnly
     Get-ChildItem -LiteralPath $output -File | Sort-Object Name | ForEach-Object {

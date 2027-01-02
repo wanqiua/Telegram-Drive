@@ -2,7 +2,8 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
-const { randomBytes } = require('node:crypto');
+const { randomBytes, createHash } = require('node:crypto');
+const { once } = require('node:events');
 const cli = path.resolve(__dirname, '../packaged-startup-smoke.cjs');
 const app = path.join(__dirname, 'fixtures/startup-smoke-app.cjs');
 function journey(t, mode, extra = []) {
@@ -61,6 +62,63 @@ test('Windows portable launcher rejects unsigned dependencies using its own host
   assert.match(result.stderr.replace(/\s+/g, ' '), /The bundled vc_redist\.x64\.exe does not have a valid Microsoft signature\./, result.stderr);
   assert.doesNotMatch(result.stderr, /ForeignSecurityModuleMustNotLoad/);
 });
+test('Windows updater waits for exit, replaces only portable program files and rejects a changed download',
+  { skip: process.platform !== 'win32', timeout: 45000 }, async t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'td portable update '));
+    t.after(() => fs.promises.rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 }));
+    const source = path.join(root, 'release');
+    const folder = path.join(root, 'existing');
+    const executable = 'Drive-for-Telegram-Wanqiua.exe';
+    const application = path.join(folder, executable);
+    const profile = path.join(folder, 'app-data', 'settings.json');
+    fs.mkdirSync(source);
+    fs.mkdirSync(path.dirname(profile), { recursive: true });
+    fs.writeFileSync(profile, 'existing settings');
+    fs.writeFileSync(application, 'previous app');
+    for (const name of ['Start.cmd', 'Start.ps1', 'FORK_WINDOWS_RELEASE.md', 'LICENSE', 'FORK_NOTICE', 'THIRD_PARTY_NOTICES.txt']) {
+      fs.writeFileSync(path.join(source, name), 'new release');
+      fs.writeFileSync(path.join(folder, name), 'old release');
+    }
+    // A console application that immediately exits stands in for the relaunched desktop process.
+    fs.copyFileSync(path.join(process.env.SystemRoot, 'System32', 'whoami.exe'), path.join(source, executable));
+    const powershell = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe');
+    const script = fs.readFileSync(path.resolve(__dirname, '../../app/src-tauri/windows/apply-update.ps1'), 'utf8');
+    const args = ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command'];
+    const archive = path.join(root, 'bundle.zip');
+    const zip = spawnSync(powershell, [...args, 'Compress-Archive -Path release/* -DestinationPath bundle.zip'],
+      { cwd: root, windowsHide: true, encoding: 'utf8' });
+    assert.equal(zip.status, 0, zip.stderr);
+    const digest = createHash('sha256').update(fs.readFileSync(archive)).digest('hex');
+    const parent = spawn(process.execPath, ['-e', 'process.stdin.resume()'], { windowsHide: true });
+    t.after(() => { if (parent.exitCode === null) parent.kill(); });
+    for (const hash of ['0'.repeat(64), digest]) {
+      const file = path.join(fs.mkdtempSync(path.join(root, 'stage-')), 'test-portable.zip');
+      fs.copyFileSync(archive, file);
+      const helper = spawn(powershell, [...args, script], { windowsHide: true, env: {
+        ...process.env, DRIVE_PACKAGE: file, DRIVE_APP: application, DRIVE_PARENT: String(parent.pid), DRIVE_DIGEST: hash,
+      } });
+      const done = once(helper, 'close');
+      let diagnostics = '';
+      helper.stderr.on('data', chunk => { diagnostics += chunk; });
+      if (hash !== digest) {
+        assert.notEqual((await done)[0], 0);
+        assert.match(diagnostics, /Package verification failed/);
+        assert.equal(fs.readFileSync(application, 'utf8'), 'previous app');
+        continue;
+      }
+      const ready = await Promise.race([once(helper.stdout, 'data'), done]);
+      assert.equal(String(ready[0]).trim(), 'READY', diagnostics);
+      helper.stdin.end('INSTALL\r\n');
+      assert.equal(fs.readFileSync(application, 'utf8'), 'previous app');
+      parent.stdin.end();
+      assert.equal((await done)[0], 0, diagnostics);
+      assert.deepEqual(fs.readFileSync(application), fs.readFileSync(path.join(source, executable)));
+      assert.equal(fs.readFileSync(profile, 'utf8'), 'existing settings');
+      assert.equal(fs.readFileSync(path.join(folder, 'Start.cmd'), 'utf8'), 'new release');
+      assert.equal(fs.existsSync(file), false);
+    }
+  });
+
 test('early exit keeps the startup failure and reaps surviving descendants before cleanup', t => {
   const { result, evidence, record } = journey(t, 'orphan');
   assert.notEqual(result.status, 0);
