@@ -29,10 +29,24 @@ if (mode === 'launcher') {
   } else if (mode === 'deadline') {
     setInterval(() => {}, 100);
   } else {
-    const directory = path.join(root, identifier); fs.mkdirSync(directory);
+    const portable = mode.startsWith('portable-');
+    const directory = portable ? path.join(path.dirname(process.execPath), 'app-data') : path.join(root, identifier);
+    fs.mkdirSync(directory);
+    let reported = directory;
+    if (portable) {
+      fs.mkdirSync(path.join(directory, 'caches'));
+      const alias = path.join(path.dirname(process.execPath), 'profile-alias');
+      const destination = mode === 'portable-foreign' ? path.join(path.dirname(process.execPath), 'foreign-data') : directory;
+      if (destination !== directory) fs.mkdirSync(destination);
+      fs.symlinkSync(destination, alias, 'junction');
+      reported = alias;
+    }
     const record = { process_id: process.pid, run_token: token, profile_identifier: identifier, version: '4.0.0',
       database_ready: true, app_data_ready: true, streaming_runtime_ready: true, bundle_type: mode === 'wrong-kind' ? 'rpm' : 'nsis' };
-    for (const name of ['app_data_dir', 'app_cache_dir', 'app_config_dir', 'app_local_data_dir']) record[name] = directory;
+    for (const name of ['app_data_dir', 'app_cache_dir', 'app_config_dir', 'app_local_data_dir']) {
+      record[name] = portable && name === 'app_cache_dir' ? path.join(reported, 'caches') : reported;
+    }
+    if (mode === 'portable-wrong-cache') record.app_cache_dir = reported;
     const publish = () => {
       fs.writeFileSync(path.join(root, 'startup-ready.partial'), JSON.stringify(record));
       fs.renameSync(path.join(root, 'startup-ready.partial'), path.join(root, 'startup-ready.json'));

@@ -113,6 +113,42 @@ function capturedProcess(executable, args) {
   }));
   return { child, completion, get closed() { return closed; } };
 }
+
+function portablePathJourney(t, mode) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'td-portable-path-e2e-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const executable = path.join(directory, 'portable-fixture.exe');
+  fs.copyFileSync(process.execPath, executable);
+  const evidence = path.join(directory, 'evidence.json');
+  const result = spawnSync(process.execPath, [cli, '--disposable-user', '--executable', executable,
+    '--portable-profile', '--args-json', JSON.stringify([app, mode, evidence]), '--timeout-ms', '20000'],
+  { encoding: 'utf8', timeout: 45000, windowsHide: true });
+  assert.ifError(result.error);
+  const record = JSON.parse(fs.readFileSync(evidence, 'utf8'));
+  assert.equal(fs.existsSync(record.root), false, 'Private smoke files must be removed');
+  return result;
+}
+
+test('Windows portable smoke accepts a filesystem alias of the exact adjacent profile',
+  { skip: process.platform !== 'win32' }, t => {
+    const result = portablePathJourney(t, 'portable-alias');
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /Startup readiness passed/);
+  });
+
+test('Windows portable smoke rejects a different profile reached through an alias',
+  { skip: process.platform !== 'win32' }, t => {
+    const result = portablePathJourney(t, 'portable-foreign');
+    assert.notEqual(result.status, 0, result.stdout);
+    assert.match(result.stderr, /Readiness app_data_dir is not the isolated Tauri profile/);
+  });
+
+test('Windows portable smoke requires the exact caches directory',
+  { skip: process.platform !== 'win32' }, t => {
+    const result = portablePathJourney(t, 'portable-wrong-cache');
+    assert.notEqual(result.status, 0, result.stdout);
+    assert.match(result.stderr, /Readiness app_cache_dir is not the isolated Tauri profile/);
+  });
 async function boundedCompletion(process, milliseconds) {
   let timer;
   try {

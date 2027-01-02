@@ -98,13 +98,14 @@ async function main() {
         for (const name of ['app_data_dir', 'app_cache_dir', 'app_config_dir', 'app_local_data_dir']) {
           const location = value[name];
           const expected = name === 'app_cache_dir' && portableRoot ? path.join(portableRoot, 'caches') : portableRoot;
-          // Rust canonicalizes the executable to an extended-length Windows path.
-          // Compare both forms in the same namespace, including the full cache suffix.
+          // Resolve both existing directories through the filesystem. Windows
+          // can report a different long/short or junction spelling of this root.
+          // Require the same physical directory, including the full cache suffix.
           const isolated = typeof location === 'string' && (expected
-            ? path.isAbsolute(location) && path.toNamespacedPath(path.resolve(location)) === path.toNamespacedPath(expected)
+            ? path.isAbsolute(location) && fs.realpathSync.native(location) === fs.realpathSync.native(expected)
             : path.basename(location) === identifier);
           if (!isolated) {
-            throw new Error(`Readiness ${name} is not the isolated Tauri profile`);
+            throw new Error(`Readiness ${name} is not the isolated Tauri profile: reported ${JSON.stringify(location)}, expected ${JSON.stringify(expected ?? identifier)}`);
           }
         }
         ready = value;
