@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [ValidatePattern('^r[1-9][0-9]*$')][string]$Revision = 'r8',
+    [ValidatePattern('^r[1-9][0-9]*$')][string]$Revision = 'r9',
     [string]$MediaTools,
     [ValidatePattern('^[0-9a-f]{7,40}$')][string]$SourceCommit
 )

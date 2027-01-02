@@ -1089,6 +1089,56 @@ fn the_system_staging_root_is_counted_once_after_an_upload_records_its_canonical
     app.stop();
 }
 
+#[cfg(windows)]
+fn check_staging_acl(path: &std::path::Path, script: &str) {
+    let result = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command"])
+        .arg(format!(
+            r#"$ErrorActionPreference = 'Stop'
+            $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+            $acl = [IO.Directory]::GetAccessControl($env:STAGING_FIXTURE)
+            {script}"#
+        ))
+        .env("STAGING_FIXTURE", path)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_new_staging_root_is_private_to_the_user_and_reusable_for_split_uploads() {
+    let fixture = Fixture::new();
+    let mut app = Backend::start(&fixture.1 .0);
+    let root = app.ok(json!({"command":"staging_root","parent":"stage-one"}));
+    app.stop();
+    let base = fixture.1.path("stage-one");
+    let staging = base.join(root["name"].as_str().unwrap());
+    check_staging_acl(
+        &staging,
+        r#"
+        if ($acl.GetOwner([System.Security.Principal.SecurityIdentifier]) -ne $user) { throw 'Unexpected staging owner' }
+        if (!$acl.AreAccessRulesProtected) { throw 'Staging inherited its parent permissions' }
+        foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+            if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -notin @($user.Value, 'S-1-5-18')) { throw 'Unexpected staging access' }
+        }
+    "#,
+    );
+    let mut app = Backend::start(&fixture.0);
+    app.ok(json!({"command":"seed_account","owner":101}));
+    let saved =
+        app.ok(json!({"command":"split_lifecycle","operation":"storage_set","directory":base}));
+    assert_eq!(
+        PathBuf::from(saved["directory"].as_str().unwrap()),
+        staging.canonicalize().unwrap()
+    );
+    app.stop();
+}
+
 #[test]
 fn a_selected_staging_root_uploads_with_an_existing_inherited_permission_system_root() {
     let fixture = Fixture::new();
@@ -1100,7 +1150,21 @@ fn a_selected_staging_root_uploads_with_an_existing_inherited_permission_system_
     let leaf = "telegram-drive-staging".to_owned();
     #[cfg(unix)]
     let leaf = format!("telegram-drive-staging-{}", unsafe { libc::geteuid() });
-    std::fs::create_dir(scratch.join(leaf)).unwrap();
+    let inherited = scratch.join(leaf);
+    std::fs::create_dir(&inherited).unwrap();
+    // Elevated Windows accounts can default to Administrators as owner. This
+    // legacy fixture models a user-owned root that still inherits its ACL.
+    #[cfg(windows)]
+    check_staging_acl(
+        &inherited,
+        r#"
+        if ($acl.GetOwner([System.Security.Principal.SecurityIdentifier]) -ne $user) {
+            $acl.SetOwner($user)
+            [IO.Directory]::SetAccessControl($env:STAGING_FIXTURE, $acl)
+        }
+        if (([IO.Directory]::GetAccessControl($env:STAGING_FIXTURE)).AreAccessRulesProtected) { throw 'Expected inherited access' }
+    "#,
+    );
     std::fs::create_dir(fixture.path("stage-one")).unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_native-e2e-driver"));
     command

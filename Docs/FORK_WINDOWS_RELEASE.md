@@ -19,7 +19,7 @@ On Windows x64, install Node.js 22.20+ or 24.12+, 7-Zip, the MSVC C++ build tool
 ```powershell
 npm --prefix app ci
 ./app/node_modules/.bin/playwright.cmd install chromium
-./scripts/build-fork-windows.ps1 -OutputDirectory ./fork-windows-output -Revision r8
+./scripts/build-fork-windows.ps1 -OutputDirectory ./fork-windows-output -Revision r9
 ```
 
 Use the revision from the release tag. An archive build also needs -SourceCommit followed by the Git commit in the release notes. For a local FFmpeg installation pass -MediaTools pointing to the matching Gyan 9.1 shared bin directory. Otherwise the script downloads the pinned archive. Both routes verify the packaged files against dependency-policy/windows-ffmpeg.json.

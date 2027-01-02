@@ -820,11 +820,16 @@ impl Drop for ReservationInner {
 }
 
 #[cfg(windows)]
+pub(crate) use windows_privacy::create_staging_directory;
+
+#[cfg(windows)]
 mod windows_privacy {
     use super::*;
     use std::{ffi::c_void, os::windows::ffi::OsStrExt, ptr};
     use windows_sys::Win32::{
         Foundation::{CloseHandle, LocalFree, HANDLE},
+        Security::SECURITY_ATTRIBUTES,
+        Storage::FileSystem::CreateDirectoryW,
         System::Threading::GetCurrentProcess,
     };
     #[repr(C)]
@@ -934,6 +939,49 @@ mod windows_privacy {
         let user = unsafe { &*words.as_ptr().cast::<TokenUser>() };
         sid_string(user.user.sid)
     }
+    fn private_descriptor(user: &str) -> Result<Local, String> {
+        let descriptor: Vec<u16> = format!("O:{user}D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)")
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+        let mut security = ptr::null_mut();
+        if unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                descriptor.as_ptr(),
+                1,
+                &mut security,
+                ptr::null_mut(),
+            )
+        } == 0
+        {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        Ok(Local(security))
+    }
+
+    pub(crate) fn create_staging_directory(path: &Path) -> std::io::Result<()> {
+        // An elevated token can default to the Administrators group as owner.
+        // Set the user and protected ACL at creation, never take over an existing root.
+        let security = private_descriptor(&current_sid().map_err(std::io::Error::other)?)
+            .map_err(std::io::Error::other)?;
+        let attributes = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: security.0,
+            bInheritHandle: 0,
+        };
+        let filename: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        // Both the terminated path and the descriptor live through CreateDirectoryW.
+        let created = unsafe { CreateDirectoryW(filename.as_ptr(), &attributes) } != 0;
+        if !created {
+            let error = std::io::Error::last_os_error();
+            if error.kind() != std::io::ErrorKind::AlreadyExists {
+                return Err(error);
+            }
+        }
+        // Recheck the actual owner before tightening an inherited legacy ACL.
+        directory(path, !created).map_err(std::io::Error::other)
+    }
+
     pub(super) fn directory(path: &Path, create: bool) -> Result<(), String> {
         ordinary(path, true)?;
         let user = current_sid()?;
@@ -985,24 +1033,8 @@ mod windows_privacy {
             }
             return Ok(());
         }
-        let descriptor: Vec<u16> = format!("D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)")
-            .encode_utf16()
-            .chain(Some(0))
-            .collect();
-        let mut security = ptr::null_mut();
-        if unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                descriptor.as_ptr(),
-                1,
-                &mut security,
-                ptr::null_mut(),
-            )
-        } == 0
-        {
-            return Err(std::io::Error::last_os_error().to_string());
-        }
-        let _security = Local(security);
-        if unsafe { SetFileSecurityW(filename.as_ptr(), 0x80000004, security) } == 0 {
+        let security = private_descriptor(&user)?;
+        if unsafe { SetFileSecurityW(filename.as_ptr(), 0x80000004, security.0) } == 0 {
             return Err(std::io::Error::last_os_error().to_string());
         }
         Ok(())

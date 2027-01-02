@@ -126,6 +126,9 @@ pub fn staging_root_in(parent: &Path) -> std::io::Result<PathBuf> {
     #[cfg(not(unix))]
     let directory = parent.join(STAGING_DIRECTORY);
 
+    #[cfg(windows)]
+    crate::media_split_storage::create_staging_directory(&directory)?;
+    #[cfg(not(windows))]
     let builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     let builder = {
@@ -134,6 +137,7 @@ pub fn staging_root_in(parent: &Path) -> std::io::Result<PathBuf> {
         builder.mode(0o700);
         builder
     };
+    #[cfg(not(windows))]
     match builder.create(&directory) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
