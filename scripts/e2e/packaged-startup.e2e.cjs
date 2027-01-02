@@ -34,6 +34,33 @@ test('Windows startup smoke verifies an application started through a waiting la
   assert.equal(result.status, 0, result.stderr);
   assert.equal(fs.existsSync(record.root), false);
 });
+
+test('Windows portable launcher rejects unsigned dependencies using its own host security module', { skip: process.platform !== 'win32' }, t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'td-portable-module-e2e-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const launcher = path.join(directory, 'Start.ps1');
+  fs.copyFileSync(path.resolve(__dirname, '../fork-portable/Start.ps1'), launcher);
+  const dependencies = path.join(directory, 'dependencies');
+  fs.mkdirSync(dependencies);
+  const powershell = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe');
+  // The shipped signature check must reject this payload before any installation.
+  fs.writeFileSync(path.join(dependencies, 'vc_redist.x64.exe'), 'unsigned runtime payload');
+  const modules = path.join(directory, 'foreign-modules');
+  const security = path.join(modules, 'Microsoft.PowerShell.Security');
+  fs.mkdirSync(security, { recursive: true });
+  fs.writeFileSync(path.join(security, 'Microsoft.PowerShell.Security.psd1'),
+    "@{ RootModule='Foreign.psm1'; ModuleVersion='99.0.0'; FunctionsToExport=@('Get-AuthenticodeSignature') }");
+  fs.writeFileSync(path.join(security, 'Foreign.psm1'),
+    "function Get-AuthenticodeSignature { throw 'ForeignSecurityModuleMustNotLoad' }; Export-ModuleMember Get-AuthenticodeSignature");
+  const result = spawnSync(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', launcher, '-PrepareOnly'], {
+    encoding: 'utf8', timeout: 30000, windowsHide: true,
+    env: { ...process.env, PSModulePath: [modules, process.env.PSModulePath].filter(Boolean).join(path.delimiter) },
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /does not have a\s+valid Microsoft signature/, result.stderr);
+  assert.doesNotMatch(result.stderr, /ForeignSecurityModuleMustNotLoad/);
+});
 test('early exit keeps the startup failure and reaps surviving descendants before cleanup', t => {
   const { result, evidence, record } = journey(t, 'orphan');
   assert.notEqual(result.status, 0);

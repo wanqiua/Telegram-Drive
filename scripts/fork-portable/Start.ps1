@@ -3,6 +3,9 @@ param([switch]$PrepareOnly)
 $ErrorActionPreference = 'Stop'
 try {
   if (-not [Environment]::Is64BitOperatingSystem) { throw 'This package requires 64-bit Windows.' }
+  # PowerShell 7 parents can pass their incompatible modules to Windows PowerShell.
+  # Always load signature verification from this host's built-in module directory.
+  Import-Module (Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Security/Microsoft.PowerShell.Security.psd1') -ErrorAction Stop
   $dependencies = Join-Path $PSScriptRoot 'dependencies'
   foreach ($name in @('vc_redist.x64.exe', 'MicrosoftEdgeWebView2RuntimeInstaller.exe')) {
     $file = Join-Path $dependencies $name
