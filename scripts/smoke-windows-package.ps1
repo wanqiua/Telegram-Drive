@@ -1,9 +1,33 @@
 [CmdletBinding()]
-param([string]$BundleDirectory = 'app/src-tauri/target/release/bundle/nsis')
+param(
+  [string]$BundleDirectory = 'app/src-tauri/target/release/bundle/nsis',
+  [switch]$InspectOnly
+)
 $ErrorActionPreference = 'Stop'
-if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Run installer smoke only in a disposable Windows CI user/VM.' }
 $installers = @(Get-ChildItem -Path $BundleDirectory -Filter '*-setup.exe' -File)
 if ($installers.Count -eq 0) { throw 'No packaged NSIS installer found.' }
+$sevenZip = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
+foreach ($installer in $installers) {
+  $inspectionRoot = Join-Path $env:TEMP ('telegram-drive-dependency-smoke-' + [guid]::NewGuid().ToString('N'))
+  try {
+    New-Item -ItemType Directory -Path $inspectionRoot | Out-Null
+    & $sevenZip x -y "-o$inspectionRoot" '-ir!vc_redist.x64.exe' '-ir!MicrosoftEdgeWebview2Setup.exe' -- $installer.FullName | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw 'Could not extract the packaged Windows dependencies.' }
+    foreach ($name in @('vc_redist.x64.exe', 'MicrosoftEdgeWebview2Setup.exe')) {
+      $files = @(Get-ChildItem -LiteralPath $inspectionRoot -Filter $name -Recurse -File)
+      if ($files.Count -ne 1) { throw "Expected one bundled $name, found $($files.Count)." }
+      $signature = Get-AuthenticodeSignature -LiteralPath $files[0].FullName
+      if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '\ACN=Microsoft Corporation(?:,|\z)') {
+        throw "The packaged $name lacks a valid Microsoft signature."
+      }
+    }
+    Write-Host "Verified embedded VC++ runtime and WebView2 bootstrapper in $($installer.Name)."
+  } finally {
+    if (Test-Path -LiteralPath $inspectionRoot) { Remove-Item -LiteralPath $inspectionRoot -Recurse -Force }
+  }
+}
+if ($InspectOnly) { return }
+if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Run installer smoke only in a disposable Windows CI user/VM.' }
 foreach ($installer in $installers) {
   $installRoot = Join-Path $env:TEMP ('telegram-drive-installer-smoke-' + [guid]::NewGuid().ToString('N'))
   $startupFailure = $null

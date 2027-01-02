@@ -9,6 +9,7 @@ if (Test-Path -LiteralPath $output) { throw 'Choose a new output directory for t
 New-Item -ItemType Directory -Path $output | Out-Null
 $app = Join-Path $root 'app'
 $tauriRoot = Join-Path $app 'src-tauri'
+& (Join-Path $app 'scripts/prepare-windows-runtime.ps1')
 $release = Join-Path $tauriRoot 'target/x86_64-pc-windows-msvc/release'
 $version = (Get-Content -Raw (Join-Path $app 'package.json') | ConvertFrom-Json).version
 $prefix = "Drive-for-Telegram-Wanqiua_${version}_x64"
@@ -49,7 +50,7 @@ try {
     foreach ($entry in @('app.exe', 'LICENSE', 'FORK_NOTICE', 'THIRD_PARTY_NOTICES.txt')) {
         if ($listing -notmatch [regex]::Escape($entry)) { throw "NSIS archive is missing $entry." }
     }
-    if ($listing -match 'vc_redist.x64.exe') { throw 'The fork installer uses the separately distributed Microsoft runtime.' }
+    & (Join-Path $PSScriptRoot 'smoke-windows-package.ps1') -BundleDirectory $output -InspectOnly
 
     foreach ($service in $credentialServices.GetEnumerator()) {
         Set-Item "Env:TELEGRAM_DRIVE_FORK_$($service.Key)_KEYRING" "io.github.wanqiua.telegramdrive.portable.$($service.Value)"

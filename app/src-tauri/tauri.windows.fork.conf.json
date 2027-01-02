@@ -37,17 +37,19 @@
     "copyright": "Copyright © 2026 Cameron Amer and contributors",
     "windows": {
       "webviewInstallMode": {
-        "type": "downloadBootstrapper",
+        "type": "embedBootstrapper",
         "silent": true
       },
       "nsis": {
-        "installerIcon": "fork-icons/icon.ico"
+        "installerIcon": "fork-icons/icon.ico",
+        "installerHooks": "./windows/vcredist-hooks.nsh"
       }
     },
     "resources": {
       "../../LICENSE": "LICENSE",
       "../../FORK_NOTICE": "FORK_NOTICE",
-      "target/fork-windows/THIRD_PARTY_NOTICES.txt": "THIRD_PARTY_NOTICES.txt"
+      "target/fork-windows/THIRD_PARTY_NOTICES.txt": "THIRD_PARTY_NOTICES.txt",
+      "resources/vc_redist.x64.exe": "resources/vc_redist.x64.exe"
     }
   }
 }

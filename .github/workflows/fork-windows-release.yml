@@ -112,7 +112,8 @@ jobs:
           Drive for Telegram - Wanqiua is an independent Windows x64 build of [Telegram Drive](https://github.com/caamer20/Telegram-Drive), Copyright © 2026 Cameron Amer and contributors. License GPL-3.0-only. The upstream project and Telegram do not publish or endorse this build.
 
           - **Install** with the setup executable, or **extract** the portable ZIP to a writable directory and run its executable. Portable application data lives in the adjacent app-data folder. Windows Credential Manager stays on the current computer.
-          - Both builds are unsigned. Windows may display a SmartScreen prompt. WebView2 Runtime and the Microsoft Visual C++ v14 x64 Redistributable are available from Microsoft.
+          - The setup executable includes the Microsoft-signed Visual C++ v14 x64 Redistributable and WebView2 bootstrapper. Setup installs the VC++ runtime when needed. Installing a missing WebView2 Runtime requires internet access. The portable ZIP requires these runtimes to be installed separately.
+          - Both application builds are unsigned. Windows may display a SmartScreen prompt.
           - The source ZIP contains the exact corresponding source and build instructions. Check the downloads with SHA256SUMS.txt. Source commit [$GITHUB_SHA](https://github.com/$repo/commit/$GITHUB_SHA).
           EOF
           if gh release view "$tag" --repo "$repo" --json isDraft --jq .isDraft > "$RUNNER_TEMP/is-draft"; then
