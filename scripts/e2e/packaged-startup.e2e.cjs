@@ -28,6 +28,12 @@ test('smoke CLI rejects incorrect runtime package metadata', t => {
   assert.match(result.stderr, /bundle type.*nsis/i);
   assert.equal(fs.existsSync(record.root), false);
 });
+
+test('Windows startup smoke verifies an application started through a waiting launcher', { skip: process.platform !== 'win32' }, t => {
+  const { result, record } = journey(t, 'launcher');
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.existsSync(record.root), false);
+});
 test('early exit keeps the startup failure and reaps surviving descendants before cleanup', t => {
   const { result, evidence, record } = journey(t, 'orphan');
   assert.notEqual(result.status, 0);

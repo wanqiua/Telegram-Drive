@@ -9,11 +9,24 @@ async function boundedWait(promise, milliseconds) {
   try { return await Promise.race([promise, new Promise(resolve => { timer = setTimeout(resolve, milliseconds); })]); }
   finally { clearTimeout(timer); }
 }
+async function removeSmokeDirectory(directory) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      fs.rmSync(directory, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      if (attempt === 10 || !['EPERM', 'EBUSY', 'ENOTEMPTY'].includes(error.code)) throw error;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+  }
+}
 function belongsToLaunch(pid, launched) {
   if (pid === launched) return true;
-  if (process.platform === 'win32' || !Number.isSafeInteger(pid) || pid < 2) return false;
+  if (!Number.isSafeInteger(pid) || pid < 2) return false;
   for (let depth = 0; depth < 16; depth++) {
-    const parent = spawnSync('ps', ['-o', 'ppid=', '-p', String(pid)], { encoding: 'utf8', timeout: 2000 });
+    const parent = process.platform === 'win32'
+      ? spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}').ParentProcessId`], { encoding: 'utf8', timeout: 5000, windowsHide: true })
+      : spawnSync('ps', ['-o', 'ppid=', '-p', String(pid)], { encoding: 'utf8', timeout: 2000 });
     if (parent.status !== 0) return false;
     pid = Number(parent.stdout.trim()); if (pid === launched) return true; if (pid < 2) return false;
   }
@@ -29,6 +42,7 @@ async function main() {
     else if (flag === '--timeout-ms') options.timeout = Number(process.argv[++i]);
     else if (flag === '--run-token') options.token = process.argv[++i];
     else if (flag === '--portable-profile') options.portableProfile = true;
+    else if (flag === '--portable-launcher') options.portableLauncher = true;
     else if (flag === '--expected-bundle-type') options.bundleType = process.argv[++i];
     else throw new Error(`Unknown flag ${flag}`);
   }
@@ -38,6 +52,7 @@ async function main() {
   if (options.bundleType !== undefined && !['app', 'appimage', 'deb', 'rpm', 'nsis', 'msi'].includes(options.bundleType)) throw new Error('Invalid expected bundle type');
   const executable = fs.realpathSync(options.executable);
   const portableRoot = options.portableProfile ? path.join(path.dirname(executable), 'app-data') : null;
+  if (options.portableLauncher && (process.platform !== 'win32' || !portableRoot)) throw new Error('The portable launcher requires a Windows portable profile');
   if (portableRoot && fs.existsSync(portableRoot)) throw new Error('Extract the portable package into a fresh directory before smoke testing');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'telegram-drive-packaged-smoke-'));
   fs.chmodSync(root, 0o700);
@@ -57,7 +72,10 @@ async function main() {
   const launchRecord = path.join(root, 'windows-launch.json');
   if (process.platform === 'win32') {
     const config = path.join(root, 'windows-command.json');
-    fs.writeFileSync(config, JSON.stringify({ executable, args: options.args, record: launchRecord }), { mode: 0o600 });
+    const command = options.portableLauncher
+      ? { executable: path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'), args: ['-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(path.dirname(executable), 'Start.ps1')] }
+      : { executable, args: options.args };
+    fs.writeFileSync(config, JSON.stringify({ ...command, record: launchRecord }), { mode: 0o600 });
     launchExecutable = 'pwsh.exe';
     launchArgs = ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', path.join(__dirname, 'smoke-windows-job.ps1'), '-Configuration', config];
   }
@@ -126,9 +144,9 @@ async function main() {
       // A released WebView profile can stay briefly locked after its Job is empty.
       // Retry transient filesystem errors; persistent locks still fail this smoke.
       if (ready) for (const name of ['app_data_dir', 'app_cache_dir', 'app_config_dir', 'app_local_data_dir']) {
-        const directory = ready[name]; if (path.basename(directory) === identifier) fs.rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+        const directory = ready[name]; if (path.basename(directory) === identifier) await removeSmokeDirectory(directory);
       }
-      fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      await removeSmokeDirectory(root);
     } catch (cleanupError) {
       if (!startupError) throw cleanupError;
       console.error(`[packaged-smoke] Cleanup also failed: ${cleanupError.message}`);

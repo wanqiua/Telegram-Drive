@@ -44,6 +44,7 @@ jobs:
           node scripts/check-app-security.cjs
           node scripts/check-android-publication.cjs --tracked-only --strict
           cargo fmt --manifest-path app/src-tauri/Cargo.toml --all -- --check
+          node scripts/e2e/packaged-startup.e2e.cjs
       - name: Install locked frontend dependencies
         run: npm --prefix app ci
       - name: Check frontend dependency licenses
@@ -60,11 +61,9 @@ jobs:
       - name: Exercise the installed and extracted applications
         shell: pwsh
         run: |
-          ./scripts/smoke-windows-package.ps1 -BundleDirectory fork-windows-output
-          $destination = Join-Path $env:RUNNER_TEMP 'fork-portable-smoke'
+          ./scripts/smoke-windows-package.ps1 -BundleDirectory fork-windows-output -OfflineDependencies
           $archive = Get-ChildItem fork-windows-output -Filter '*-portable.zip' -File
-          Expand-Archive -LiteralPath $archive.FullName -DestinationPath $destination
-          node scripts/packaged-startup-smoke.cjs --executable "$destination/Drive-for-Telegram-Wanqiua.exe" --portable-profile
+          ./scripts/smoke-fork-portable.ps1 -Archive $archive.FullName
       - name: Archive exact corresponding source and record SHA-256
         shell: pwsh
         run: |
@@ -111,15 +110,16 @@ jobs:
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
           Drive for Telegram - Wanqiua is an independent Windows x64 build of [Telegram Drive](https://github.com/caamer20/Telegram-Drive), Copyright © 2026 Cameron Amer and contributors. License GPL-3.0-only. The upstream project and Telegram do not publish or endorse this build.
 
-          - **Install** with the setup executable, or **extract** the portable ZIP to a writable directory and run its executable. Portable application data lives in the adjacent app-data folder. Windows Credential Manager stays on the current computer.
-          - The setup executable includes the Microsoft-signed Visual C++ v14 x64 Redistributable and WebView2 bootstrapper. Setup installs the VC++ runtime when needed. Installing a missing WebView2 Runtime requires internet access. The portable ZIP requires these runtimes to be installed separately.
+          - **安装版 / Installer** includes the Microsoft-signed Visual C++ v14 x64 and full offline WebView2 Runtime installers. Setup installs missing dependencies automatically.
+          - **便携版 / Portable** includes the same offline dependencies. Extract the entire ZIP to a writable directory and run **Start.cmd**. Its launcher installs missing Windows runtimes before opening the app. Windows may request administrator approval for VC++ installation. Application profiles, cache and logs live in the adjacent app-data folder. Windows Credential Manager stays on the current computer.
+          - Both packages include complete runtime installers and support offline dependency setup. Runtime installation can add shared Windows components.
           - Both application builds are unsigned. Windows may display a SmartScreen prompt.
           - The source ZIP contains the exact corresponding source and build instructions. Check the downloads with SHA256SUMS.txt. Source commit [$GITHUB_SHA](https://github.com/$repo/commit/$GITHUB_SHA).
           EOF
           if gh release view "$tag" --repo "$repo" --json isDraft --jq .isDraft > "$RUNNER_TEMP/is-draft"; then
             test "$(cat "$RUNNER_TEMP/is-draft")" = true
           else
-            gh release create "$tag" --repo "$repo" --verify-tag --draft --title "Drive for Telegram - Wanqiua ($tag)" --notes-file "$RUNNER_TEMP/release-notes.md"
+            gh release create "$tag" --repo "$repo" --verify-tag --draft --title "Telegram Drive 4.6.0 Windows" --notes-file "$RUNNER_TEMP/release-notes.md"
           fi
           gh release upload "$tag" --repo "$repo" "${installers[0]}" "${portable[0]}" "$tag-source.zip" SHA256SUMS.txt --clobber
           test "$(gh api "repos/$repo/commits/$tag" --jq .sha)" = "$GITHUB_SHA"

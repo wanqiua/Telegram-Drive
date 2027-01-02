@@ -12,7 +12,7 @@ $tauriRoot = Join-Path $app 'src-tauri'
 & (Join-Path $app 'scripts/prepare-windows-runtime.ps1')
 $release = Join-Path $tauriRoot 'target/x86_64-pc-windows-msvc/release'
 $version = (Get-Content -Raw (Join-Path $app 'package.json') | ConvertFrom-Json).version
-$prefix = "Drive-for-Telegram-Wanqiua_${version}_x64"
+$prefix = "Telegram-Drive_${version}_Windows-x64"
 $notices = Join-Path $tauriRoot 'target/fork-windows/THIRD_PARTY_NOTICES.txt'
 New-Item -ItemType Directory -Force (Split-Path -Parent $notices) | Out-Null
 node (Join-Path $PSScriptRoot 'collect-fork-windows-notices.cjs') $notices
@@ -50,7 +50,7 @@ try {
     foreach ($entry in @('app.exe', 'LICENSE', 'FORK_NOTICE', 'THIRD_PARTY_NOTICES.txt')) {
         if ($listing -notmatch [regex]::Escape($entry)) { throw "NSIS archive is missing $entry." }
     }
-    & (Join-Path $PSScriptRoot 'smoke-windows-package.ps1') -BundleDirectory $output -InspectOnly
+    & (Join-Path $PSScriptRoot 'smoke-windows-package.ps1') -BundleDirectory $output -InspectOnly -OfflineDependencies
 
     foreach ($service in $credentialServices.GetEnumerator()) {
         Set-Item "Env:TELEGRAM_DRIVE_FORK_$($service.Key)_KEYRING" "io.github.wanqiua.telegramdrive.portable.$($service.Value)"
@@ -64,7 +64,13 @@ try {
         Copy-Item -LiteralPath (Join-Path $root $file) -Destination $portable
     }
     Copy-Item -LiteralPath $notices -Destination $portable
+    Copy-Item -Path (Join-Path $PSScriptRoot 'fork-portable/Start.*') -Destination $portable
+    $dependencies = Join-Path $portable 'dependencies'
+    New-Item -ItemType Directory -Path $dependencies | Out-Null
+    Copy-Item -LiteralPath (Join-Path $tauriRoot 'resources/vc_redist.x64.exe') -Destination $dependencies
+    & $sevenZip e -y "-o$dependencies" '-ir!MicrosoftEdgeWebView2RuntimeInstaller.exe' -- $installer | Out-Host
     Compress-Archive -Path (Join-Path $portable '*') -DestinationPath (Join-Path $output "$prefix-portable.zip")
+    & (Join-Path $PSScriptRoot 'smoke-fork-portable.ps1') -Archive (Join-Path $output "$prefix-portable.zip") -InspectOnly
 } finally {
     foreach ($variable in $previous.GetEnumerator()) {
         [Environment]::SetEnvironmentVariable($variable.Key, $variable.Value)

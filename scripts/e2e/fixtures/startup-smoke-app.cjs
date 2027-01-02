@@ -7,7 +7,10 @@ function descendantReady() {
   try { const pid = Number(fs.readFileSync(`${evidence}.child`, 'utf8')); return Number.isSafeInteger(pid) && pid > 1; }
   catch { return false; }
 }
-if (mode === 'descendant') {
+if (mode === 'launcher') {
+  const application = spawn(process.execPath, [__filename, 'ready', evidence], { stdio: 'inherit' });
+  application.on('exit', code => process.exit(code ?? 1));
+} else if (mode === 'descendant') {
   const lock = fs.openSync(`${evidence}.lock`, 'w');
   fs.writeFileSync(evidence, String(process.pid));
   setInterval(() => fs.fsyncSync(lock), 100);
