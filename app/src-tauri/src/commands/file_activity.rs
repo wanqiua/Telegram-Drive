@@ -75,7 +75,15 @@ pub(crate) fn read_activity(
         .collect();
     let mut files = Vec::new();
     for entry in store.files()? {
-        let activity = opened.get(&entry.key);
+        let activity = std::iter::once(entry.key.clone())
+            .chain(entry.file.split_media.iter().flat_map(|split| {
+                split
+                    .parts
+                    .iter()
+                    .map(|part| file_key(entry.file.folder_id, i64::from(part.message_id)))
+            }))
+            .filter_map(|key| opened.get(&key))
+            .max_by_key(|value| value.last_opened_at);
         let include = match view {
             "favorites" => entry.file.is_favorite,
             "pinned" => entry.file.is_pinned,
@@ -191,6 +199,7 @@ impl<'a, R: tauri::Runtime> tauri::ipc::CommandArg<'a, R> for ActivityFile {
         Ok(Self(FileMetadata {
             is_multipart: false,
             part_count: None,
+            split_media: None,
             document_id: None,
             folder_id: CommandArg::from_command(field("folderId"))?,
             id: CommandArg::from_command(field("messageId"))?,

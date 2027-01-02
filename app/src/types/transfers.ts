@@ -15,7 +15,7 @@ export interface QueueItem {
   path: string;
   url?: string;
   folderId: number | null;
-  status: 'pending' | 'paused' | 'waiting_for_network' | 'downloading' | 'uploading' | 'success' | 'error' | 'cancelled' | 'waiting_for_unlock' | 'encrypting' | 'decrypting' | 'verifying';
+  status: 'pending' | 'paused' | 'waiting_for_network' | 'cooldown' | 'downloading' | 'uploading' | 'success' | 'error' | 'cancelled' | 'waiting_for_unlock' | 'encrypting' | 'decrypting' | 'verifying';
   error?: string;
   errorCategory?: import('../services/transferActivity').TransferErrorCategory | null;
   retryAt?: number;

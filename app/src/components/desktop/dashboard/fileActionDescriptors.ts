@@ -29,6 +29,11 @@ export function describeFileActions(file: TelegramFile): FileActionDescriptor {
   };
 }
 
+export function isSplitMediaCandidate(file: TelegramFile): boolean {
+  return file.type !== 'folder' && !file.is_multipart && (file.encryption_state ?? 'plain') === 'plain'
+    && Boolean(file.split_media || /(?: - \d+ of \d+|_\d+_of_\d+)\.(mp4|m4v|mov|mkv|webm|mp3|m4a|aac|flac|ogg|wav)$/i.test(file.name));
+}
+
 type FolderWithLegacyPeer = TelegramFolder & {
   chat?: { username?: string };
   channel?: { username?: string };

@@ -1,8 +1,8 @@
 # Desktop 4.6.0 installed acceptance
 
-All rows start **UNRUN**. CI, Chromium, simulated Telegram and PayPal, and local builds do not fill in these rows. The [older checklist](RELEASE_ACCEPTANCE.md) records the 4.0.0 decision only. Android and Google TV have a separate binary distribution and device process.
+All rows start **UNRUN**. CI, Chromium, simulated Telegram, and local builds do not fill in these rows. The [older checklist](RELEASE_ACCEPTANCE.md) records the 4.0.0 decision only. Android and Google TV have a separate binary distribution and device process.
 
-Use disposable profiles, test files and an existing authorized supporter activation. Back up the prior installation privately. Never require another purchase to test an upgrade. Obtain owner authorization before live-service work, PayPal sandbox payments or public release actions.
+Use disposable profiles and test files. Back up the prior installation privately. Obtain owner authorization before public release actions.
 
 For every result record the date, operator, source revision, exact version and tag, OS and architecture, WebView/runtime, artifact filename, SHA-256, signature status, provenance and sanitized evidence. Mark missing coverage **UNRUN**. Recheck the affected rows if the bytes or signing identity change.
 
@@ -18,7 +18,7 @@ For every result record the date, operator, source revision, exact version and t
 ## Evidence per target
 
 - [ ] Compare the installer hash with the same release's checksum file. Verify provenance using `gh attestation verify ARTIFACT --repo caamer20/Telegram-Drive`. Check updater signatures and expected OS signing status against the [code signing policy](CODE_SIGNING.md). A signature mismatch stops acceptance.
-- [ ] Start with a populated 4.2.1 profile. Retain account identity, settings, session, vault, interrupted jobs and lifetime activation across upgrade. Restart offline and confirm ad suppression during loading and offline grace. Reconnect and refresh without repurchase. Exercise recovery and the three-device limit separately under the [supporter contract](../SUPPORTER_LICENSE_INVARIANTS.md).
+- [ ] Start with a populated 4.2.1 profile. Retain account identity, settings, session, vault and interrupted jobs across upgrade. Restart offline and reconnect. Verify saved files and account data remain available and isolated.
 - [ ] Verify phone and QR sign-in with two-factor retry, remote sign-out and secure-store denial. Switch A → B → A while previews, protected streams, searches, uploads and listings are pending. No stale files, names, tokens, queued actions or plaintext may cross accounts. Verify lock revocation and existing TDENC2 recovery with independent copies.
 - [ ] Upload a known 2.3 GB file manually as TDMP1, interrupt, resume and compare downloaded SHA-256. Seek across a part boundary. Confirm missing or changed slices prevent publishing a partial result. Verify Folder Sync still skips oversized files and pauses mass deletions. Exercise a sync conflict, pending receipt restart and a second idle pass.
 - [ ] Verify WebDAV protected reads are off after upgrade. Opt in, read an eligible unlocked document, deny writes, lock during a range read, and confirm access stops. Inspect any copies retained by the test client. Confirm multipart reads are refused.

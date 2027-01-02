@@ -1,14 +1,6 @@
 {
-  "maxFindings": 298,
+  "maxFindings": 132,
   "areaBudgets": {
-    "supporterAndSponsors": {
-      "maxFindings": 1,
-      "patterns": [
-        "Supporter",
-        "AdBanner",
-        "Adsterra"
-      ]
-    },
     "encryptionAndAccess": {
       "maxFindings": 0,
       "patterns": [
@@ -30,7 +22,7 @@
       ]
     },
     "transfersAndLocalServices": {
-      "maxFindings": 90,
+      "maxFindings": 24,
       "patterns": [
         "TransferCenter",
         "ShareDialog",
@@ -43,10 +35,11 @@
       ]
     },
     "mediaAndHelp": {
-      "maxFindings": 69,
+      "maxFindings": 24,
       "patterns": [
         "AdaptiveMediaPlayer",
         "MediaPlayer",
+        "playback",
         "PdfViewer",
         "ArchiveViewer",
         "PreviewModal",
@@ -56,7 +49,7 @@
       ]
     },
     "other": {
-      "maxFindings": 138,
+      "maxFindings": 84,
       "patterns": []
     }
   },

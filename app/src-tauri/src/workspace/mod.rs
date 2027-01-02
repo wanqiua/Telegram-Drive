@@ -175,7 +175,20 @@ pub async fn cmd_workspace_mutate(
                 collection,
                 add,
             } => store.assign(&keys, &collection, add)?,
-            Mutation::Tag { keys, tag, add } => store.tag(&keys, &tag, add)?,
+            Mutation::Tag { keys, tag, add } => {
+                let tag = crate::file_tags::normalize(&tag)?;
+                store.tag(&keys, &tag, add)?;
+                for key in keys {
+                    let mut local = store
+                        .record::<Vec<String>>("local-tags", &key)?
+                        .unwrap_or_default();
+                    local.retain(|value| value != &tag);
+                    if add {
+                        local.push(tag.clone());
+                    }
+                    store.put_record("local-tags", &key, &local)?;
+                }
+            }
             Mutation::SaveSearch { search } => store.save_search(&search)?,
             Mutation::RemoveSearch { id } => store.remove_record("search", &id)?,
             Mutation::Favorite { key, value } => store.put_record("favorite", &key, &value)?,

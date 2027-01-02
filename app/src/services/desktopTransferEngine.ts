@@ -1,88 +1,13 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type { DownloadItem, QueueItem } from '../types';
-import type { DownloadCollisionPolicy, DownloadOutcome } from '../types/transfers';
-import type { UploadDedupMode, VideoUploadMode } from '../types/settings';
 
-export type TransferDirection = 'upload' | 'download';
-export type TransferKind = 'local_upload' | 'url_upload' | 'download';
-export type TransferStatus =
-    | 'pending'
-    | 'paused'
-    | 'waiting_for_network'
-    | 'cooldown'
-    | 'downloading'
-    | 'uploading'
-    | 'encrypting'
-    | 'decrypting'
-    | 'verifying'
-    | 'waiting_for_unlock'
-    | 'completed'
-    | 'failed'
-    | 'cancelled';
-
-export interface DesktopTransferJob {
-    id: string;
-    ownerId?: string | null;
-    direction: TransferDirection;
-    kind: TransferKind;
-    status: TransferStatus;
-    path?: string;
-    url?: string;
-    folderId: number | null;
-    messageId?: number;
-    filename: string;
-    savePath?: string;
-    collisionPolicy?: DownloadCollisionPolicy;
-    downloadOutcome?: DownloadOutcome;
-    protectionMode?: string;
-    protectMetadata?: boolean;
-    dedupMode?: UploadDedupMode;
-    videoUploadMode?: VideoUploadMode;
-    videoFilenameCaption?: boolean;
-    tempZipPath?: string;
-    /** Set when another part of the app, such as Folder Sync, runs the transfer. */
-    origin?: string;
-    progress: number;
-    transferredBytes: number;
-    totalBytes: number;
-    speedBytesPerSec: number;
-    error?: string;
-    errorCategory?: import('./transferActivity').TransferErrorCategory | null;
-    retryAt?: number;
-    queuePosition: number;
-    revision: number;
-    createdAt: number;
-    updatedAt: number;
-}
-
-interface DesktopTransferRequest {
-    id: string;
-    ownerId?: string | null;
-    direction: TransferDirection;
-    kind: TransferKind;
-    path?: string;
-    url?: string;
-    folderId: number | null;
-    messageId?: number;
-    filename: string;
-    savePath?: string;
-    collisionPolicy?: DownloadCollisionPolicy;
-    protectionMode?: string;
-    promptToken?: number;
-    protectMetadata?: boolean;
-    dedupMode?: UploadDedupMode;
-    videoUploadMode?: VideoUploadMode;
-    videoFilenameCaption?: boolean;
-    tempZipPath?: string;
-    totalBytes?: number;
-    initialStatus?: TransferStatus;
-}
+import type { DesktopTransferJob, DesktopTransferRequest, TransferDirection, TransferStatus } from '../types/desktopTransfers';
+export type { DesktopTransferJob, DesktopTransferRequest, TransferDirection, TransferKind, TransferStatus } from '../types/desktopTransfers';
 
 const uploadStatus = (status: TransferStatus): QueueItem['status'] => {
     if (status === 'completed') return 'success';
     if (status === 'failed') return 'error';
-    if (status === 'cooldown') return 'waiting_for_network';
     return status;
 };
 
@@ -160,6 +85,7 @@ export const uploadItemToTransferRequest = (item: QueueItem): DesktopTransferReq
     tempZipPath: item.tempZipPath,
     totalBytes: item.totalBytes,
     initialStatus: normalizeInitialStatus(item.status),
+    retryAt: item.retryAt,
 });
 
 export const downloadItemToTransferRequest = (item: DownloadItem): DesktopTransferRequest => ({
@@ -176,6 +102,7 @@ export const downloadItemToTransferRequest = (item: DownloadItem): DesktopTransf
     promptToken: item.promptToken,
     totalBytes: item.totalBytes,
     initialStatus: normalizeInitialStatus(item.status),
+    retryAt: item.retryAt,
 });
 
 const normalizeInitialStatus = (status: QueueItem['status'] | DownloadItem['status']): TransferStatus => {
@@ -232,6 +159,13 @@ export async function clearTerminalTransfers(
     ownerId?: string,
 ): Promise<string[]> {
     return invoke<string[]>('cmd_transfer_clear_terminal', { direction, includeFailedAndCancelled, ownerId });
+}
+
+export async function removeTerminalTransfer(
+    id: string,
+    ownerId?: string,
+): Promise<boolean> {
+    return invoke<boolean>('cmd_transfer_remove', { id, ownerId });
 }
 
 export async function supplyTransferPromptToken(id: string, promptToken: number): Promise<void> {

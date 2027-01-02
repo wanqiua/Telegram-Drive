@@ -1,4 +1,4 @@
-import { appLogo, isWindowsFork, repositoryUrl } from '../../config/distribution';
+import { appLogo } from '../../config/distribution';
 import { signInErrorKey } from './auth/signInError';
 import { AccountScope, usesLegacyStore } from '../../context/AccountScope';
 import { useConfirm } from '../../context/ConfirmContext';
@@ -7,7 +7,7 @@ import { lazy, Suspense, useContext, useState, useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { motion } from "framer-motion";
 import { useMotionPolicy } from "../../context/MotionContext";
-import { ShieldCheck, Sun, Moon, ExternalLink, X, Heart } from "lucide-react";
+import { ShieldCheck, Sun, Moon, ExternalLink, X } from "lucide-react";
 import { load } from '@tauri-apps/plugin-store';
 import { useTheme } from '../../context/ThemeContext';
 import { open } from '@tauri-apps/plugin-shell';
@@ -22,6 +22,9 @@ import {
 
 import { Trans, useTranslation } from "react-i18next";
 import i18n from '../../i18n';
+import { useSettings } from '../../context/SettingsContext';
+import { applyProxySettings } from '../../services/networkSettings';
+import { ConnectionSettings } from 'virtual:connection-settings';
 
 type QrResult =
     | { status: 'pending'; url?: string; attempt?: number }
@@ -64,6 +67,7 @@ export function AuthWizard({ onLogin }: { onLogin: () => void }) {
     const { t } = useTranslation();
     const { reducedMotion, transition } = useMotionPolicy();
     const profiles = useContext(AccountScope);
+    const { settings, isLoaded } = useSettings();
     const { confirm } = useConfirm();
     const signOut = async () => {
         if (!await confirm({ title: t('common.sign_out'), message: t('accounts.sign_out'), confirmText: t('common.sign_out'), variant: 'danger' })) return;
@@ -108,7 +112,7 @@ export function AuthWizard({ onLogin }: { onLogin: () => void }) {
     const [floodWait, setFloodWait] = useState<number | null>(null);
     const [showHelp, setShowHelp] = useState(false);
     const [showRecovery, setShowRecovery] = useState(false);
-    const [showDonate, setShowDonate] = useState(false);
+    const [showConnection, setShowConnection] = useState(false);
     const isMobile = typeof navigator !== 'undefined' && /android|iphone|ipad|ipod/i.test(navigator.userAgent.toLowerCase());
     const [loginMethod, setLoginMethod] = useState<'phone' | 'qr'>(() => isMobile ? 'phone' : 'qr');
     const [codeDelivery, setCodeDelivery] = useState<CodeRequestResult | null>(null);
@@ -263,6 +267,8 @@ export function AuthWizard({ onLogin }: { onLogin: () => void }) {
             if (qrRun.current !== run) return;
             if (!poll) setLoading(true);
             try {
+                if (!isLoaded) throw new Error('Settings are still loading');
+                if (!poll) await applyProxySettings(settings);
                 const command = poll ? 'cmd_auth_qr_poll' : 'cmd_auth_qr_login';
                 const reply = await invoke<QrReply>(command, { apiId: id, apiHash, attempt });
                 if (qrRun.current !== run) return;
@@ -347,7 +353,8 @@ export function AuthWizard({ onLogin }: { onLogin: () => void }) {
         try {
             const idInt = parseInt(apiId, 10);
             if (Number.isNaN(idInt)) { setError(t('auth_copy.id_number')); return; }
-
+            if (!isLoaded) throw new Error('Settings are still loading');
+            await applyProxySettings(settings);
             const codeRequest = await invoke<CodeRequestResult>("cmd_auth_request_code", {
                 phone,
                 apiId: idInt,
@@ -605,14 +612,9 @@ export function AuthWizard({ onLogin }: { onLogin: () => void }) {
 
                 <div className="mt-6 border-t border-app-border-subtle pt-3 text-center">
                     <button type="button" className="quiet-control auth-secondary-action mx-auto px-2" onClick={() => setShowRecovery(true)}>{t('common.offline_files')}</button>
+                    <button type="button" onClick={() => { leaveQr(); setShowConnection(true); }} className="quiet-control mt-3 w-full py-2 text-sm text-app-accent">{t('connection.title')}</button>
+                    {showConnection && <ConnectionSettings onClose={() => setShowConnection(false)} onApplied={() => { setError(null); stopQr(); setLoading(false); }} />}
                     {showRecovery && <Suspense fallback={null}><OfflineFileRecovery onClose={() => setShowRecovery(false)} /></Suspense>}
-                    {!isWindowsFork && <button
-                        onClick={() => setShowDonate(true)}
-                        className="quiet-control auth-secondary-action mx-auto px-2"
-                    >
-                        <Heart className="w-3.5 h-3.5 text-red-500/80" />
-                        {i18n.t("auth.donate")}
-                    </button>}
                 </div>
             </motion.div>
 
@@ -681,10 +683,7 @@ export function AuthWizard({ onLogin }: { onLogin: () => void }) {
 
                                 <div className="rounded-control border border-app-border bg-app-surface-sunken/35 p-3">
                                     <p className="text-metadata leading-relaxed text-app-text-secondary">
-                                        <button type="button" className="font-semibold text-app-accent underline" aria-label={t('settings.tab_privacy')}
-                                            onClick={() => void open(repositoryUrl + '/blob/HEAD/PRIVACY.md').catch(() => toast.error(t('common.operation_failed')))}>
-                                            {t('auth_copy.privacy')}
-                                        </button>{' '}{t('auth.privacy_note')}
+                                        {t('auth.privacy_note')}
                                     </p>
                                 </div>
 
@@ -696,54 +695,6 @@ export function AuthWizard({ onLogin }: { onLogin: () => void }) {
                                     <ExternalLink className="w-4 h-4" />
                                     {t('auth_copy.open_portal')}
                                 </button>
-                            </div>
-                        </motion.div>
-                    </motion.div>
-                )}
-            </>
-
-            <>
-                {!isWindowsFork && showDonate && (
-                    <motion.div
-                        data-ui-motion
-                        initial={reducedMotion ? false : { opacity: 0 }}
-                        transition={transition(120)}
-                        animate={{ opacity: 1 }}
-                        className="fixed inset-0 z-50 flex items-center justify-center bg-app-overlay p-4 backdrop-blur-sm"
-                        onClick={() => setShowDonate(false)}
-                    >
-                        <motion.div
-                            data-ui-motion
-                            initial={reducedMotion ? false : { scale: 0.95, opacity: 0 }}
-                            transition={transition(160)}
-                            animate={{ scale: 1, opacity: 1 }}
-                            className="quiet-raised w-full max-w-sm p-5"
-                            onClick={(e) => e.stopPropagation()}
-                        >
-                            <div className="relative mb-5 flex items-center justify-center">
-                                <h2 className="text-center text-app-title font-semibold text-app-text">
-                                    {t('supporter_license.auth_title')}
-                                </h2>
-                                <button onClick={() => setShowDonate(false)} className="quiet-control absolute end-0 flex h-8 w-8 items-center justify-center text-app-text-secondary hover:text-app-text" aria-label={t('supporter_license.auth_close')}>
-                                    <X className="h-4 w-4" />
-                                </button>
-                            </div>
-
-                            <div className="space-y-4 text-center">
-                                <p className="mb-5 text-ui leading-relaxed text-app-text-secondary">
-                                    {t('supporter_license.auth_description')}
-                                </p>
-
-                                <div className="space-y-4">
-                                    <a href="#" onClick={(e) => { e.preventDefault(); open('https://link.trustwallet.com/send?address=ltc1q6wkr5ac4u0pxx4hx7xgwn0gsaku25ws0df73rp&asset=c2'); }} className="block hover:opacity-80 transition-opacity">
-                                        <img src="/donation/ltc.svg" alt={t('supporter_license.donate_ltc')} className="mx-auto h-[28px]" />
-                                    </a>
-
-                                    <a href="#" onClick={(e) => { e.preventDefault(); open('https://link.trustwallet.com/send?asset=c0&address=bc1q5pt7m2fk6w0dzsnf6vvd5k6nw5k44785286ujy'); }} className="block hover:opacity-80 transition-opacity">
-                                        <img src="/donation/btc.svg" alt={t('supporter_license.donate_btc')} className="mx-auto h-[28px]" />
-                                    </a>
-                                    <p className="text-metadata leading-5 text-app-text-tertiary">{t('supporter_license.auth_crypto_note')}</p>
-                                </div>
                             </div>
                         </motion.div>
                     </motion.div>

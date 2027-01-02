@@ -5,17 +5,14 @@ import i18n,{ensureLanguageResource,i18nInitialized} from './i18n';
 import bootstrapCopy from 'virtual:telegram-drive-bootstrap-copy';
 import {resolveLanguagePreference} from './i18n/resolveLanguage';
 import { loadAppStore } from './services/appStore';
-import { reportCrash } from './services/crashTelemetry';
 
 window.onerror = function (message, source, lineno, colno, error) {
   console.error("Global JS Error:", message, "at", source, lineno + ":" + colno, error?.stack || error);
-  reportCrash(error || new Error(String(message)), 'window');
   return false;
 };
 
 window.addEventListener("unhandledrejection", function (event) {
   console.error("Unhandled Promise Rejection:", event.reason, event.reason?.stack || event.reason);
-  reportCrash(event.reason, 'promise');
 });
 
 const container=document.getElementById('root') as HTMLElement;
@@ -71,7 +68,9 @@ void (async()=>{
   await i18n.changeLanguage(language);
   if(finished||controller.signal.aborted)return;
   finished=true;window.clearTimeout(deadline);container.replaceChildren();
-  ReactDOM.createRoot(container).render(<React.StrictMode><App /></React.StrictMode>);
+  const Root = new URLSearchParams(window.location.search).has('media-player')
+    ? (await import('./components/desktop/playback/NativeMediaWindow')).default : App;
+  ReactDOM.createRoot(container).render(<React.StrictMode><Root /></React.StrictMode>);
 })().catch(()=>{
   window.clearTimeout(deadline);
   if(!finished){finished=true;controller.abort();showBootstrap(true);}

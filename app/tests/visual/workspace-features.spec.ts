@@ -110,6 +110,17 @@ async function fixture(page: Page, mode: 'hub' | 'gallery', pageSize = 256, sear
                     if (command === 'cmd_workspace_asset') return image;
                     if (command === 'cmd_workspace_cancel_asset') return;
                     if (command === 'cmd_workspace_index') { state.snapshot.files=[...state.snapshot.files,...state.liveFiles.filter(file=>args.folderIds.includes(file.folder_id))];state.liveFiles=[];return pageReply(); }
+                    if (command === 'cmd_get_tag_state') return { ownerId: state.snapshot.ownerId, common: [], files: state.snapshot.files.map((file: any) => ({ key: file.key, tags: file.tags, status: 'synced' })) };
+                    if (command === 'cmd_refresh_file_tags') return;
+                    if (command === 'cmd_edit_file_tags') {
+                        for (const edit of args.edits ?? []) {
+                            const file = state.snapshot.files.find((item: any) => item.key === edit.key);
+                            if (!file) continue;
+                            file.tags = [...new Set([...file.tags, ...(edit.add ?? [])])].filter((tag: string) => !(edit.remove ?? []).includes(tag));
+                        }
+                        localStorage.setItem('workspace-ui-test', JSON.stringify(state.snapshot));
+                        return (args.edits ?? []).map((edit: any) => ({ key: edit.key, tags: state.snapshot.files.find((file: any) => file.key === edit.key)?.tags ?? [], status: 'synced' }));
+                    }
                     if (command === 'cmd_workspace_read') return pageReply(args.cursor);
                     if (command === 'cmd_search_local') {
                         if (state.searchLatencyMs) await new Promise(resolve => setTimeout(resolve, state.searchLatencyMs));
@@ -165,19 +176,20 @@ async function fixture(page: Page, mode: 'hub' | 'gallery', pageSize = 256, sear
     await page.goto(`/__workspace_browser?mode=${mode}`);
 }
 
-test('collections, covers, tags and editable saved-search rules survive reload', async ({ page }, testInfo) => {
+test('collections, covers, tags and editable saved-search rules survive reload', { tag: '@dev-fixture' }, async ({ page }, testInfo) => {
     await fixture(page, 'hub');
     await page.getByRole('button', { name: 'Create collection' }).click();
     await page.getByLabel('Name', { exact: true }).fill('Summer');
     await page.getByRole('combobox', { name: 'Icon', exact: true }).selectOption('plane');
     await page.getByRole('button', { name: 'Save', exact: true }).click();
-    await page.getByRole('button', { name: 'All', exact: true }).click();
+    await page.getByRole('complementary').getByRole('button', { name: 'All', exact: true }).click();
     await page.getByRole('button', { name: 'Select Saved photo.jpg', exact: true }).click();
     await page.getByRole('button', { name: 'Select Travel photo.jpg', exact: true }).click();
     await page.getByLabel('Choose collection', { exact: true }).selectOption({ label: 'Summer' });
     await page.getByRole('button', { name: 'Add to collection', exact: true }).click();
-    await page.getByLabel('Tag name', { exact: true }).fill('Holiday');
-    await page.getByRole('button', { name: 'Add tag', exact: true }).click();
+    const workspaceTagForm = page.locator('form').filter({ has: page.locator('input[aria-label="Tag name"]') });
+    await page.locator('input[aria-label="Tag name"]').fill('Holiday');
+    await workspaceTagForm.getByRole('button', { name: 'Add tag', exact: true }).click();
     await page.getByRole('button', { name: 'Summer', exact: true }).click();
     await page.getByRole('button', { name: 'Select Travel photo.jpg', exact: true }).click();
     await page.getByRole('button', { name: 'Use as album cover' }).click();
@@ -186,8 +198,8 @@ test('collections, covers, tags and editable saved-search rules survive reload',
     await page.getByLabel('File type', { exact: true }).selectOption('image');
     await page.getByLabel('Size', { exact: true }).selectOption('small');
     await page.getByLabel('Date', { exact: true }).selectOption('30d');
-    await page.getByLabel('Tags', { exact: true }).selectOption('Holiday');
-    await page.getByLabel('Tags', { exact: true }).selectOption('Work');
+    await page.getByRole('button', { name: '#Holiday', exact: false }).first().click();
+    await page.getByRole('button', { name: '#Work', exact: false }).first().click();
     await page.getByLabel('Favorites', { exact: true }).check();
     await page.getByRole('searchbox').fill('photo');
     await page.getByRole('button', { name: 'Save this search', exact: true }).click();
@@ -196,14 +208,14 @@ test('collections, covers, tags and editable saved-search rules survive reload',
     await editor.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Holiday favorites', exact: true })).toBeVisible();
     const saved = await page.evaluate(() => (window as any).__workspaceTest.snapshot.searches[0]);
-    expect(saved).toMatchObject({ folderKey: 'saved', tags: ['Holiday', 'Work'], favoritesOnly: true, query: 'photo', filters: { type: 'image', size: 'small', date: '30d' } });
+    expect(saved).toMatchObject({ folderKey: 'saved', tags: ['holiday', 'Work'], favoritesOnly: true, query: 'photo', filters: { type: 'image', size: 'small', date: '30d' } });
     expect(saved.collectionId).toBeTruthy();
     await page.reload();
     await page.getByRole('button', { name: 'Holiday favorites', exact: true }).click();
     await expect(page.getByLabel('Folders', { exact: true })).toHaveValue('saved');
     await expect(page.getByLabel('Date', { exact: true })).toHaveValue('30d');
     await expect(page.getByLabel('Favorites', { exact: true })).toBeChecked();
-    await expect(page.getByRole('button', { name: 'Remove tag filter Holiday' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Remove tag filter holiday' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Remove tag filter Work' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Open Saved photo.jpg', exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Open Travel photo.jpg', exact: true })).toHaveCount(0);
@@ -216,12 +228,12 @@ test('collections, covers, tags and editable saved-search rules survive reload',
     await expect(page.getByRole('button', { name: 'Channel photos', exact: true })).toBeVisible();
     const edited = await page.evaluate(() => (window as any).__workspaceTest.snapshot.searches);
     expect(edited).toHaveLength(1);
-    expect(edited[0]).toMatchObject({ id: saved.id, folderKey: '9', tags: ['Holiday'], favoritesOnly: false });
+    expect(edited[0]).toMatchObject({ id: saved.id, folderKey: '9', tags: ['holiday'], favoritesOnly: false });
     await expect(page.getByRole('button', { name: 'Open Travel photo.jpg', exact: true })).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath('workspace-collections.png'), fullPage: true });
 });
 
-test('large gallery keeps virtualization, keyboard menu and composite navigation usable', async ({ page }, testInfo) => {
+test('large gallery keeps virtualization, keyboard menu and composite navigation usable', { tag: '@dev-fixture' }, async ({ page }, testInfo) => {
     await fixture(page, 'gallery');
     const first = page.getByRole('button', { name: 'Open Photo 00000.jpg', exact: true });
     await expect(first).toBeVisible();
@@ -246,7 +258,7 @@ test('large gallery keeps virtualization, keyboard menu and composite navigation
     await page.screenshot({ path: testInfo.outputPath('workspace-gallery.png') });
 });
 
-test('ordinary image opening stays paused; explicit slideshows advance after image load', async ({ page }) => {
+test('ordinary image opening stays paused; explicit slideshows advance after image load', { tag: '@dev-fixture' }, async ({ page }) => {
     await page.clock.install();
     await fixture(page, 'gallery');
     await page.getByRole('button', { name: 'Open Photo 00000.jpg', exact: true }).click();
@@ -264,7 +276,7 @@ test('ordinary image opening stays paused; explicit slideshows advance after ima
     await expect(slideshow.getByRole('img', { name: 'Photo 00001.jpg', exact: true })).toBeVisible();
 });
 
-test('narrow gallery and image fullscreen keep controls usable', async ({ page }, testInfo) => {
+test('narrow gallery and image fullscreen keep controls usable', { tag: '@dev-fixture' }, async ({ page }, testInfo) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await fixture(page, 'gallery');
     const first = page.getByRole('button', { name: 'Open Photo 00000.jpg', exact: true });
@@ -287,16 +299,17 @@ test('narrow gallery and image fullscreen keep controls usable', async ({ page }
     await expect(first).toBeFocused();
 });
 
-test('library paging keeps later files available after organization and indexing', async ({ page }) => {
+test('library paging keeps later files available after organization and indexing', { tag: '@dev-fixture' }, async ({ page }) => {
     await fixture(page, 'hub', 2);
-    await page.getByRole('button', { name: 'All', exact: true }).click();
+    await page.getByRole('complementary').getByRole('button', { name: 'All', exact: true }).click();
     const invoice = page.getByRole('button', { name: 'Open Invoice.pdf', exact: true });
     await expect(invoice).toBeVisible();
     await page.getByRole('button', { name: 'Select Invoice.pdf', exact: true }).click();
-    await page.getByLabel('Tag name', { exact: true }).fill('Later page');
-    await page.getByRole('button', { name: 'Add tag', exact: true }).click();
+    const workspaceTagForm = page.locator('form').filter({ has: page.locator('input[aria-label="Tag name"]') });
+    await page.locator('input[aria-label="Tag name"]').fill('Later page');
+    await workspaceTagForm.getByRole('button', { name: 'Add tag', exact: true }).click();
     await expect(invoice).toBeVisible();
-    await expect.poll(() => page.evaluate(() => (window as any).__workspaceTest.snapshot.files.find((file: any) => file.name === 'Invoice.pdf').tags)).toContain('Later page');
+    await expect.poll(() => page.evaluate(() => (window as any).__workspaceTest.calls.findLast((call: any) => call.command === 'cmd_edit_file_tags')?.args.edits)).toEqual([expect.objectContaining({ key: '9:7', add: ['later', 'page'] })]);
     await page.getByRole('button', { name: 'Scan my folders', exact: true }).click();
     await expect(invoice).toBeVisible();
     await page.getByRole('searchbox').fill('Invoice');
@@ -304,18 +317,18 @@ test('library paging keeps later files available after organization and indexing
     await expect(page.getByRole('button', { name: 'Open Travel photo.jpg', exact: true })).toHaveCount(0);
     const calls = await page.evaluate(() => (window as any).__workspaceTest.calls);
     expect(calls.filter((call: any) => call.command === 'cmd_workspace_read' && call.args.cursor).length).toBeGreaterThanOrEqual(3);
-    expect(calls.some((call: any) => call.command === 'cmd_workspace_mutate')).toBe(true);
+    expect(calls.some((call: any) => call.command === 'cmd_edit_file_tags')).toBe(true);
     expect(calls.some((call: any) => call.command === 'cmd_workspace_index')).toBe(true);
 });
 
 
-test('a live-only search result remains selectable and opens its slideshow', async ({ page }) => {
+test('a live-only search result remains selectable and opens its slideshow', { tag: '@dev-fixture' }, async ({ page }) => {
     await fixture(page,'hub');
     await page.evaluate(()=>{const state=(window as any).__workspaceTest;state.liveFiles=[{...state.snapshot.files[1],id:99,key:'9:99',name:'Live photo.jpg'}];});
     await page.getByRole('searchbox').fill('Live');
     await expect(page.getByRole('button',{name:'Open Live photo.jpg',exact:true})).toBeVisible();
     await page.getByRole('button',{name:'Select Live photo.jpg',exact:true}).click();
-    await expect(page.getByText('1 file selected',{exact:true})).toBeVisible();
+    await expect(page.getByRole('paragraph').filter({hasText:'1 file selected'})).toBeVisible();
     await page.getByRole('button',{name:'Photo slideshow',exact:true}).click();
     await expect(page.getByRole('dialog',{name:'Photo slideshow',exact:true}).getByRole('img',{name:'Live photo.jpg',exact:true})).toBeVisible();
     expect(await page.evaluate(()=>(window as any).__workspaceTest.snapshot.files.some((file:any)=>file.key==='9:99'))).toBe(false);
@@ -326,7 +339,7 @@ test('a live-only search result remains selectable and opens its slideshow', asy
 
 });
 
-test('workspace search loads matching pages on demand, keeps selection, and rejects a stale page', async ({ page }) => {
+test('workspace search loads matching pages on demand, keeps selection, and rejects a stale page', { tag: '@dev-fixture' }, async ({ page }) => {
     await fixture(page, 'hub', 256, 1);
     const search = page.getByRole('searchbox');
     await search.fill('photo');
@@ -342,7 +355,7 @@ test('workspace search loads matching pages on demand, keeps selection, and reje
     await search.fill('Invoice');
     await expect(page.getByRole('button', { name: 'Open Invoice.pdf', exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Show more files', exact: true })).toHaveCount(0);
-    await expect(page.getByText('1 file selected', { exact: true })).toBeVisible();
+    await expect(page.getByRole('paragraph').filter({hasText:'1 file selected'})).toBeVisible();
     await expect.poll(() => page.evaluate(() => (window as any).__workspaceTest.pendingSearchPages)).toBe(0);
     await expect(page.getByRole('button', { name: 'Open Travel photo.jpg', exact: true })).toHaveCount(0);
 
@@ -351,7 +364,7 @@ test('workspace search loads matching pages on demand, keeps selection, and reje
     expect(searchCalls.some((call: any) => call.args.query.offset === 1)).toBe(true);
 });
 
-test('bulk tagging applies to the displayed selection when a live search match leaves the result', async ({ page }) => {
+test('bulk tagging applies to the displayed selection when a live search match leaves the result', { tag: '@dev-fixture' }, async ({ page }) => {
     await fixture(page, 'hub');
     await page.getByRole('button', { name: 'Select Saved photo.jpg', exact: true }).click();
     await page.evaluate(() => {
@@ -361,22 +374,20 @@ test('bulk tagging applies to the displayed selection when a live search match l
     const search = page.getByRole('searchbox');
     await search.fill('Live');
     await page.getByRole('button', { name: 'Select Live photo.jpg', exact: true }).click();
-    await expect(page.getByText('2 files selected', { exact: true })).toBeVisible();
+    await expect(page.getByRole('paragraph').filter({hasText:'2 files selected'})).toBeVisible();
     await search.fill('Invoice');
     await expect(page.getByRole('button', { name: 'Open Invoice.pdf', exact: true })).toBeVisible();
-    await expect(page.getByText('1 file selected', { exact: true })).toBeVisible();
-    await page.getByText('1 file selected', { exact: true }).click();
+    await expect(page.getByRole('paragraph').filter({hasText:'1 file selected'})).toBeVisible();
+    await page.locator('details').locator('summary').click();
     await expect(page.locator('details[open] li')).toHaveText(['Saved photo.jpg']);
-    await page.getByLabel('Tag name', { exact: true }).fill('Reviewed');
-    await page.getByRole('button', { name: 'Add tag', exact: true }).click();
-    const keys = await page.evaluate(() => {
-        const state = (window as any).__workspaceTest;
-        return state.calls.findLast((call: any) => call.args?.mutation?.type === 'tag')?.args.mutation.keys;
-    });
-    expect(keys).toEqual(['saved:42']);
+    const workspaceTagForm = page.locator('form').filter({ has: page.locator('input[aria-label="Tag name"]') });
+    await page.locator('input[aria-label="Tag name"]').fill('Reviewed');
+    await workspaceTagForm.getByRole('button', { name: 'Add tag', exact: true }).click();
+    const edits = await page.evaluate(() => (window as any).__workspaceTest.calls.findLast((call: any) => call.command === 'cmd_edit_file_tags')?.args.edits);
+    expect(edits).toEqual([expect.objectContaining({ key: 'saved:42', add: ['reviewed'] })]);
 });
 
-test('the first matching library item becomes visible in a controlled large search', async ({ page }, testInfo) => {
+test('the first matching library item becomes visible in a controlled large search', { tag: '@dev-fixture' }, async ({ page }, testInfo) => {
     const files = Number(process.env.TD_WORKSPACE_MEASURE_FILES || 10000);
     if (![10000, 50000, 50001].includes(files)) throw new Error('Unsupported synthetic corpus size');
     await fixture(page, 'hub');
@@ -409,7 +420,7 @@ test('the first matching library item becomes visible in a controlled large sear
     await testInfo.attach('workspace-first-visible', {path, contentType:'application/json'});
 });
 
-test('vault locking clears protected names from pending pages and another account can reuse the same file identity', async ({ page }) => {
+test('vault locking clears protected names from pending pages and another account can reuse the same file identity', { tag: '@dev-fixture' }, async ({ page }) => {
     await fixture(page, 'hub', 256, 1);
     await page.evaluate(() => {
         const state = (window as any).__workspaceTest;
@@ -441,7 +452,7 @@ test('vault locking clears protected names from pending pages and another accoun
     await expect(page.getByRole('button',{name:/Vault-only/})).toHaveCount(0);
 });
 
-test('export shows numbered selections, verifies the direct copy and cancels the chosen pack operation', async ({ page }) => {
+test('export shows numbered selections, verifies the direct copy and cancels the chosen pack operation', { tag: '@dev-fixture' }, async ({ page }) => {
     await fixture(page, 'hub');
     await page.getByRole('button', { name: 'Select Saved photo.jpg', exact: true }).click();
     await page.evaluate(() => {

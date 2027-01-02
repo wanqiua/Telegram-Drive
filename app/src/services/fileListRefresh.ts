@@ -59,6 +59,7 @@ interface FolderRefreshOptions {
   signal: AbortSignal;
   isCurrent: () => boolean;
   cachedFiles?: TelegramFile[];
+  reportRefreshFailure?: boolean;
   onFiles: (files: TelegramFile[]) => void;
   onProgress: (progress: { active: boolean; count: number }) => void;
 }
@@ -143,7 +144,7 @@ export async function refreshFolderFiles(options: FolderRefreshOptions): Promise
       throw error;
     }
     if (/INVENTORY_/.test(String(error))) throw error;
-    if (files.size > 0) return Array.from(files.values());
+    if (files.size > 0 && !options.reportRefreshFailure) return Array.from(files.values());
     throw error;
   } finally {
     if (isCurrent()) onProgress({ active: false, count: files.size });

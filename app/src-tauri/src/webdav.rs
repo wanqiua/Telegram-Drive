@@ -27,9 +27,8 @@ use encrypted::{Consent, EncryptedRead, Exposure};
 
 use crate::bandwidth::{BandwidthManager, BandwidthReservation};
 use crate::commands::utils::{media_size, resolve_peer};
-use crate::commands::{
-    create_folder_inner, delete_folder_inner, rename_folder_inner, TelegramState,
-};
+use crate::commands::TelegramState;
+use crate::file_service::{create_folder_inner, delete_folder_inner, rename_folder_inner};
 use crate::vpn_optimizer::NetworkConfig;
 use crate::workspace::AccountGuard;
 
@@ -962,8 +961,7 @@ impl TelegramDavFs {
         crate::file_inventory::changed(&self.account()?, folder_id, &[])
             .map_err(inventory_error)?;
         reservation.commit();
-        crate::workspace::content_hash::index_publication(&account, folder_id, &sent, digest, size)
-            .await;
+        crate::file_service::index_publication(&account, folder_id, &sent, digest, size).await;
 
         if let Some(DavNode::File {
             folder_id: old_folder,
@@ -982,9 +980,9 @@ impl TelegramDavFs {
                     );
                     return Err(telegram_error(error));
                 }
-                crate::workspace::remote_changes::record_and_invalidate(
+                crate::file_service::inventory::record_and_invalidate(
                     &self.account()?,
-                    vec![crate::workspace::remote_changes::Change::Delete {
+                    vec![crate::file_service::inventory::Change::Delete {
                         folder: old_folder,
                         message: old_message,
                     }],
@@ -1030,9 +1028,9 @@ impl TelegramDavFs {
             .delete_messages(&peer, &[*message_id])
             .await
             .map_err(telegram_error)?;
-        crate::workspace::remote_changes::record_and_invalidate(
+        crate::file_service::inventory::record_and_invalidate(
             &self.account()?,
-            vec![crate::workspace::remote_changes::Change::Delete {
+            vec![crate::file_service::inventory::Change::Delete {
                 folder: *folder_id,
                 message: *message_id,
             }],
@@ -1104,9 +1102,9 @@ impl TelegramDavFs {
         if move_file && source_folder_id == target_folder_id {
             self.edit_message_name(&client, &source_peer, message_id, new_name.clone())
                 .await?;
-            crate::workspace::remote_changes::record_and_invalidate(
+            crate::file_service::inventory::record_and_invalidate(
                 &self.account()?,
-                vec![crate::workspace::remote_changes::Change::Rename {
+                vec![crate::file_service::inventory::Change::Rename {
                     folder: source_folder_id,
                     message: message_id,
                     name: new_name,
@@ -1142,17 +1140,17 @@ impl TelegramDavFs {
                     .delete_messages(&source_peer, &[message_id])
                     .await
                     .map_err(telegram_error)?;
-                crate::workspace::remote_changes::record_and_invalidate(
+                crate::file_service::inventory::record_and_invalidate(
                     &self.account()?,
                     vec![
-                        crate::workspace::remote_changes::Change::Move {
+                        crate::file_service::inventory::Change::Move {
                             envelope: None,
                             source: source_folder_id,
                             message: message_id,
                             target: target_folder_id,
                             new_message: new_message_id,
                         },
-                        crate::workspace::remote_changes::Change::Rename {
+                        crate::file_service::inventory::Change::Rename {
                             folder: target_folder_id,
                             message: new_message_id,
                             name: new_name,
@@ -1316,7 +1314,7 @@ impl DavFileSystem for TelegramDavFs {
             create_folder_inner(&name, &client, &self.state.peer_cache)
                 .await
                 .map_err(inventory_error)?;
-            crate::workspace::remote_changes::folders_changed(&self.account()?)
+            crate::file_service::inventory::folders_changed(&self.account()?)
                 .map_err(inventory_error)?;
             Ok(())
         }))
@@ -1350,7 +1348,7 @@ impl DavFileSystem for TelegramDavFs {
             delete_folder_inner(folder_id, &client, &self.state.peer_cache)
                 .await
                 .map_err(inventory_error)?;
-            crate::workspace::remote_changes::folders_changed(&self.account()?)
+            crate::file_service::inventory::folders_changed(&self.account()?)
                 .map_err(inventory_error)?;
             Ok(())
         }))
@@ -1395,7 +1393,7 @@ impl DavFileSystem for TelegramDavFs {
             rename_folder_inner(folder_id, &new_name, &client, &self.state.peer_cache)
                 .await
                 .map_err(inventory_error)?;
-            crate::workspace::remote_changes::folders_changed(&self.account()?)
+            crate::file_service::inventory::folders_changed(&self.account()?)
                 .map_err(inventory_error)?;
             Ok(())
         }))

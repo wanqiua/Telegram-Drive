@@ -101,7 +101,7 @@ export default function ApiSettingsTab({ openAccessInfo }: { openAccessInfo: () 
                             <button
                                 onClick={handleCopyKey}
                                 className="p-1.5 rounded-md hover:bg-telegram-hover text-telegram-subtext hover:text-telegram-text transition flex-shrink-0"
-                                title="Copy to clipboard"
+                                title={t('settings.copy_to_clipboard')}
                             >
                                 {keyCopied ? <Check className="w-4 h-4 text-green-400" /> : <Copy className="w-4 h-4" />}
                             </button>

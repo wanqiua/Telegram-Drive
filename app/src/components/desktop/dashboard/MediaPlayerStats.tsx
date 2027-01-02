@@ -3,6 +3,7 @@ import { type RefObject, useEffect, useState } from 'react';
 import { Activity, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { type StreamingQuality, qualityLabel } from '../../../types';
+import { bufferedAhead } from '../../../hooks/adaptive-streaming/flow';
 
 interface MediaPlayerStatsProps {
     videoRef: RefObject<HTMLVideoElement | null>;
@@ -27,9 +28,7 @@ export default function MediaPlayerStats({
     useEffect(() => {
         const interval = setInterval(() => {
             const video = videoRef.current;
-            if (video && video.buffered.length > 0) {
-                setDebugBufferedSecs(video.buffered.end(video.buffered.length - 1) - video.currentTime);
-            }
+            setDebugBufferedSecs(bufferedAhead(video));
         }, 1000);
         return () => clearInterval(interval);
     }, [videoRef]);
@@ -56,7 +55,7 @@ export default function MediaPlayerStats({
                 <div className="flex justify-between gap-4">
                     <span className="text-white/40">{t('viewer.mode')}</span>
                     <span className={isHlsMode ? 'text-emerald-400' : effectiveQuality !== 'original' && !canTranscode ? 'text-amber-400' : 'text-white/60'}>
-                        {isHlsMode ? 'HLS' : effectiveQuality !== 'original' && !canTranscode ? 'Bandwidth capped' : t("settings.original")}
+                        {isHlsMode ? 'HLS' : effectiveQuality !== 'original' && !canTranscode ? t('viewer.bandwidth_capped') : t("settings.original")}
                     </span>
                 </div>
                 {(sourceResolution || playingResolution) && (
@@ -76,10 +75,10 @@ export default function MediaPlayerStats({
                         onClick={onClearCache}
                         disabled={clearingCache}
                         className="pointer-events-auto flex items-center gap-1.5 text-[9px] text-red-400/60 hover:text-red-400 transition-colors disabled:opacity-50"
-                        title={`Clear all transcoded HLS variants for ${sanitizeDisplayName(fileName)}`}
+                        title={t('viewer.clear_transcodes_title', { name: sanitizeDisplayName(fileName) })}
                     >
                         <Trash2 className="w-3 h-3" />
-                        {clearingCache ? t("settings.clearing") : 'Clear Transcodes'}
+                        {clearingCache ? t("settings.clearing") : t('viewer.clear_transcodes')}
                     </button>
                 </div>
             </div>

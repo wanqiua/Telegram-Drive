@@ -67,26 +67,46 @@ pub async fn cmd_apply_proxy_settings(
     net_config: State<'_, std::sync::Arc<NetworkConfig>>,
     app: tauri::AppHandle,
 ) -> Result<String, String> {
+    if !matches!(
+        req.proxy_type.as_str(),
+        "system" | "socks5" | "http" | "https"
+    ) {
+        return Err("Unsupported proxy protocol".into());
+    }
+    if req.enabled
+        && req.proxy_type != "system"
+        && (req.host.trim().is_empty()
+            || req.port == 0
+            || req.host.contains(['/', '@', '#', '?'])
+            || req.host.chars().any(char::is_whitespace))
+    {
+        return Err("Enter a valid proxy host and port".into());
+    }
     let change = if req.password.is_empty() {
         ProxyCredentialUpdate::Keep
     } else {
         ProxyCredentialUpdate::Set(req.password)
     };
-    net_config.update_credentials(
-        &app,
-        move |snapshot| {
-            snapshot.proxy = ProxyConfig {
-                enabled: req.enabled,
-                proxy_type: req.proxy_type,
-                host: req.host,
-                port: req.port,
-                username: req.username,
-                password: snapshot.proxy.password.clone(),
-            };
-            Ok(())
-        },
-        change,
-    )?;
+    let config = net_config.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        config.update_credentials(
+            &app,
+            move |snapshot| {
+                snapshot.proxy = ProxyConfig {
+                    enabled: req.enabled,
+                    proxy_type: req.proxy_type,
+                    host: req.host,
+                    port: req.port,
+                    username: req.username,
+                    password: snapshot.proxy.password.clone(),
+                };
+                Ok(())
+            },
+            change,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     Ok("Proxy settings applied".into())
 }
 

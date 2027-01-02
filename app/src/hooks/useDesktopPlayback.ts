@@ -23,7 +23,9 @@ const initial: PlaybackView = {
     ownerId: null, loading: true, error: null, positionMs: 0, durationMs: 0,
     completed: false, volume: 1, speed: 1, bookmarks: [], queue: [],
 };
+export type PlaybackMedia = Pick<HTMLMediaElement, 'currentTime' | 'duration' | 'volume' | 'muted' | 'playbackRate' | 'readyState' | 'play' | 'pause' | 'addEventListener' | 'removeEventListener'>;
 type Controls = {
+    save: () => Promise<void>;
     restart: () => Promise<void>;
     finish: () => Promise<void>;
     bookmark: (label: string) => Promise<void>;
@@ -43,7 +45,7 @@ export function useDesktopPlayback(
     restartRequested = false,
     onPlayFile?: (file: TelegramFile) => void,
 ) {
-    const [media, setMedia] = useState<HTMLMediaElement | null>(null);
+    const [media, setMedia] = useState<PlaybackMedia | null>(null);
     const [state, setState] = useState<PlaybackView>(initial);
     const [sleepUntil, setSleepUntil] = useState<number | null>(null);
     const [sleepRemaining, setSleepRemaining] = useState(0);
@@ -158,6 +160,9 @@ export function useDesktopPlayback(
             }
         };
         controls.current = {
+            save: async () => {
+                if (ready && restored) await mutate({ type: 'progress', file: descriptor, positionMs: milliseconds(media.currentTime), durationMs: milliseconds(media.duration), volume: media.muted ? 0 : media.volume, speed: media.playbackRate });
+            },
             restart,
             finish: () => finish(false),
             bookmark: async label => { await mutate({ type: 'bookmark', file: descriptor, positionMs: milliseconds(media.currentTime), label }); },
@@ -264,6 +269,7 @@ export function useDesktopPlayback(
         historyAvailable: Boolean(state.ownerId) && !state.loading && (file.encryption_state ?? 'plain') === 'plain',
         attachMedia: setMedia,
         restart: () => run(value => value.restart()),
+        save: () => run(value => value.save()),
         finish: () => run(value => value.finish()),
         addBookmark: (label: string) => run(value => value.bookmark(label)),
         removeBookmark: (positionMs: number) => run(value => value.removeBookmark(positionMs)),

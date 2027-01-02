@@ -18,6 +18,8 @@ try {
       throw "The portable $name lacks a valid Microsoft signature."
     }
   }
+  & node (Join-Path $PSScriptRoot 'verify-fork-package.cjs') (Join-Path $destination 'Drive-for-Telegram-Wanqiua.exe') portable
+  if ($LASTEXITCODE -ne 0) { throw 'Windows portable content verification failed.' }
   if ($InspectOnly) { return }
   if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Run dependency preparation only in a disposable Windows CI user/VM.' }
   $launcher = Join-Path $destination 'Start.ps1'

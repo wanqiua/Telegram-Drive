@@ -1,8 +1,26 @@
 import type { EncryptionState, FileEncryptionInfo } from './encryption';
 
+interface SplitMediaPart {
+  message_id: number;
+  part_index: number;
+  size: number;
+  duration_secs?: number | null;
+  name: string;
+}
+
+interface SplitMediaMetadata {
+  kind: 'video' | 'audio' | string;
+  parts: SplitMediaPart[];
+  total_duration_secs?: number | null;
+  grouped_id?: number | null;
+  caption_message_id: number;
+  is_legacy_ungrouped: boolean;
+}
+
 export interface TelegramFile {
   id: number;
   name: string;
+  tags?: string[];
   size: number;
   sizeStr: string;
   created_at?: string;
@@ -12,6 +30,7 @@ export interface TelegramFile {
   encryption_state?: EncryptionState;
   is_multipart?: boolean;
   part_count?: number;
+  split_media?: SplitMediaMetadata;
   mime_type?: string;
   file_ext?: string;
   is_favorite?: boolean;

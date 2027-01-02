@@ -1,9 +1,9 @@
 import { appLogo } from '../../../config/distribution';
-import { isWindowsPlatform } from '../../../utils/platform';
 import { sanitizeDisplayName } from '../../../utils/displayName';
 import i18n from '../../../i18n';
-import { lazy, Suspense, useEffect, useState } from 'react';
-import { BarChart3, HardDrive, Folder, Plus, RefreshCw, LogOut, ChevronLeft, ChevronRight, Settings2, Trash2, Check, X, Eye, EyeOff, Clock3, Star, Pin, FileWarning, CalendarClock, Copy, Database, type LucideIcon } from 'lucide-react';
+import { isWindowsPlatform } from '../../../utils/platform';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { BarChart3, CalendarClock, Check, Clock3, Copy, Database, Eye, EyeOff, Files, FileWarning, Folder, FolderPlus, HardDrive, Hash, LogOut, PanelLeftClose, PanelLeftOpen, Pin, Plus, RefreshCw, Search, Settings2, Star, Trash2, X, type LucideIcon } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { SidebarItem } from './SidebarItem';
 import { BandwidthWidget } from './BandwidthWidget';
@@ -16,12 +16,11 @@ import {
     useSortable,
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { quietMetrics } from '../../../design/contracts';
 import { CreateFolderDialog } from './CreateFolderDialog';
 import { SyncStatusBadge } from '../sync/SyncStatusBadge';
 
 const AccountTrigger = lazy(() => import('./AccountTrigger').then(module => ({ default: module.AccountTrigger })));
-const ExistingChannelHelp = lazy(() => import('./ExistingChannelHelp'));
+type SidebarPane = 'folders' | 'favorites' | 'insights';
 
 const PRESET_COLORS = [
     '#3B82F6', // Blue
@@ -123,19 +122,21 @@ interface SidebarProps {
     createFolderRequest?: number;
     activeSmartView?: SmartView | null;
     onSmartViewChange?: (view: SmartView | null) => void;
+    onOpenLibrary?: () => void;
 }
 
 export function Sidebar({
     folders, groups = [], activeFolderId, setActiveFolderId, onDelete, onRename, onToggleVisibility, onExportInvite, onCreate,
     isSyncing, isConnected, onSync, onLogout, ownerId, bandwidth,
-    onAssignFolderToGroup, onCreateGroup, onUpdateGroup, onDeleteGroup, createFolderRequest = 0, activeSmartView = null, onSmartViewChange
+    onAssignFolderToGroup, onCreateGroup, onUpdateGroup, onDeleteGroup, createFolderRequest = 0, activeSmartView = null, onSmartViewChange, onOpenLibrary
 }: SidebarProps) {
     const [showNewFolderInput, setShowNewFolderInput] = useState(false);
+    const [pane, setPane] = useState<SidebarPane>('folders');
+    const [folderQuery, setFolderQuery] = useState('');
+    const [showAccountMenu, setShowAccountMenu] = useState(false);
+    const accountMenuRef = useRef<HTMLDivElement>(null);
     const { t } = useTranslation();
-    const { settings, updateSetting, hasStoredSettings } = useSettings();
-    const windows = isWindowsPlatform();
-    const [pane, setPane] = useState<'folders' | 'insights' | null>('folders');
-    const collapsed = !windows && settings.sidebarCollapsed;
+    const { settings, updateSetting } = useSettings();
 
     // Grouping States
     const [activeGroupId, setActiveGroupId] = useState<number | null | 'all'>('all');
@@ -147,6 +148,22 @@ export function Sidebar({
     useEffect(() => {
         if (createFolderRequest > 0) setShowNewFolderInput(true);
     }, [createFolderRequest]);
+
+    useEffect(() => {
+        if (!showAccountMenu) return;
+        const onPointerDown = (event: MouseEvent) => {
+            if (!accountMenuRef.current?.contains(event.target as Node)) setShowAccountMenu(false);
+        };
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') setShowAccountMenu(false);
+        };
+        document.addEventListener('mousedown', onPointerDown);
+        document.addEventListener('keydown', onKeyDown);
+        return () => {
+            document.removeEventListener('mousedown', onPointerDown);
+            document.removeEventListener('keydown', onKeyDown);
+        };
+    }, [showAccountMenu]);
 
     const handleSaveGroup = async () => {
         if (!groupName.trim()) return;
@@ -173,9 +190,14 @@ export function Sidebar({
     };
 
     const filteredFolders = folders.filter(folder => {
-        if (settings.hideGroups || activeGroupId === 'all') return true;
-        if (activeGroupId === null) return folder.group_id === null || folder.group_id === undefined;
-        return folder.group_id === activeGroupId;
+        const matchesGroup = settings.hideGroups || activeGroupId === 'all'
+            ? true
+            : activeGroupId === null
+                ? folder.group_id === null || folder.group_id === undefined
+                : folder.group_id === activeGroupId;
+        if (!matchesGroup) return false;
+        const query = folderQuery.trim().toLowerCase();
+        return !query || sanitizeDisplayName(folder.name).toLowerCase().includes(query);
     });
 
     const renderSmartViewButton = ([view, Icon, label]: readonly [SmartView, LucideIcon, string]) => (
@@ -185,356 +207,445 @@ export function Sidebar({
             onClick={() => onSmartViewChange?.(view)}
             title={label}
             aria-current={activeSmartView === view ? 'page' : undefined}
-            className={`quiet-control flex h-8 w-full items-center ${collapsed ? 'justify-center' : 'gap-2 px-2.5'} text-ui font-medium ${activeSmartView === view ? 'bg-app-selected text-app-accent' : 'text-app-text-secondary hover:text-app-text'}`}
+            className={`quiet-control flex h-8 w-full items-center gap-2 px-2.5 text-ui font-medium ${activeSmartView === view ? 'bg-app-selected text-app-accent' : 'text-app-text-secondary hover:text-app-text'}`}
         >
             <Icon className="h-4 w-4 shrink-0" />
-            {!collapsed && <span>{label}</span>}
+            <span>{label}</span>
         </button>
     );
 
-    const renderRailButton = (label: string, Icon: LucideIcon, active: boolean, action: () => void) => (
-        <button type="button" className="desktop-rail-btn" aria-label={label} title={label}
-            aria-pressed={active} onClick={action}>
-            <Icon className="h-[18px] w-[18px]" aria-hidden="true" />
-        </button>
-    );
-    const togglePane = (next: 'folders' | 'insights') => setPane(current => current === next ? null : next);
-    const smartViews = [
-        ['recents', Clock3, t('common.recents')],
-        ['favorites', Star, t('common.favorites')],
-        ['pinned', Pin, t('common.pinned')],
-        ['offline', Database, t('common.offline_files')],
-    ] as const;
-    const insights = [
-        ['large', FileWarning, t('common.large_files')],
-        ['old', CalendarClock, t('common.old_files')],
-        ['duplicates', Copy, t('common.duplicates')],
-    ] as const;
+    const selectPane = (nextPane: SidebarPane) => {
+        setPane(nextPane);
+        if (settings.sidebarCollapsed) updateSetting('sidebarCollapsed', false);
+    };
+
+    const isInsightsView = activeSmartView === 'large' || activeSmartView === 'old' || activeSmartView === 'duplicates';
+    const isFavoritesView = activeSmartView === 'favorites' || activeSmartView === 'pinned';
 
     return (
         <aside
-            className="flex min-h-0 shrink-0 border-e border-app-border-subtle bg-app-sidebar"
+            aria-label={t('common.folders')}
+            className="flex shrink-0 border-e border-app-border-subtle bg-app-sidebar"
             onClick={e => e.stopPropagation()}
         >
-            {windows && (
-                <nav className="desktop-rail flex shrink-0 flex-col items-center gap-1 py-2" aria-label={t('common.folders')}>
-                    {renderRailButton(t('common.folders'), Folder, pane === 'folders', () => togglePane('folders'))}
-                    {smartViews.map(([view, Icon, label]) => (
-                        <div key={view}>{renderRailButton(label, Icon, activeSmartView === view, () => {
-                            onSmartViewChange?.(view);
-                        })}</div>
-                    ))}
-                    {renderRailButton(t('common.storage_insights'), BarChart3, pane === 'insights', () => togglePane('insights'))}
-                    <div className="mt-auto flex flex-col items-center gap-1">
-                        <span role="img" className={isConnected ? 'h-2 w-2 rounded-full bg-app-success' : 'h-2 w-2 rounded-full bg-app-danger'}
-                            aria-label={t(isConnected ? 'common.connected_telegram' : 'common.disconnected_telegram')} />
-                        <button type="button" onClick={onSync} disabled={isSyncing} className="desktop-rail-btn sidebar-sync-action text-app-accent"
-                            aria-label={t(isSyncing ? 'common.syncing' : 'common.sync')} title={t(isSyncing ? 'common.syncing' : 'common.sync')}>
-                            <RefreshCw className={isSyncing ? 'h-[18px] w-[18px] animate-spin' : 'h-[18px] w-[18px]'} />
-                        </button>
-                        <SyncStatusBadge collapsed />
-                        <button type="button" onClick={onLogout} className="desktop-rail-btn sidebar-logout-action"
-                            aria-label={t('common.logout')} title={t('common.logout')}>
-                            <LogOut className="h-[18px] w-[18px]" />
-                        </button>
-                        {ownerId && <div className="desktop-rail-account">
-                            <Suspense fallback={null}><AccountTrigger key={ownerId} ownerId={ownerId} collapsed onLogout={onLogout} /></Suspense>
-                        </div>}
+            <div className="desktop-rail flex shrink-0 flex-col items-center border-e border-app-border-subtle py-2" data-compact={isWindowsPlatform() || undefined}>
+                {!isWindowsPlatform() && (
+                    <div className="mb-2 flex h-8 w-8 items-center justify-center" title={t('common.app_title')}>
+                        <img src={appLogo} className="h-6 w-6" alt={t('common.app_title')} />
                     </div>
-                </nav>
-            )}
-            {windows && pane === 'insights' && (
-                <nav aria-label={t('common.storage_insights')} className="w-52 border-s border-app-border-subtle p-2">
-                    {insights.map(renderSmartViewButton)}
-                </nav>
-            )}
-            <div className="min-h-0 shrink-0 flex-col transition-[width] duration-[var(--motion-slow)]"
-                style={{ display: !windows || pane === 'folders' ? 'flex' : 'none', width: collapsed ? quietMetrics.sidebarWidth.collapsed : quietMetrics.sidebarWidth.expanded }}>
-            {!windows && <div className={`desktop-chrome-row ${collapsed ? 'flex-col justify-center gap-px' : 'justify-between'}`}>
-                <div className="flex items-center gap-2">
-                    <img src={appLogo} className={collapsed ? 'h-[22px] w-[22px]' : 'h-6 w-6'} alt={i18n.t('common.app_title')} />
-                    {!collapsed && (
-                        <span className="text-app-title font-semibold tracking-[-0.01em] text-app-text">{t('common.app_title')}</span>
+                )}
+
+                <div className="flex flex-1 flex-col items-center gap-1">
+                    <button
+                        type="button"
+                        className="desktop-rail-btn"
+                        data-active={pane === 'folders' && !activeSmartView ? 'true' : undefined}
+                        aria-label={t('common.folders')}
+                        title={t('common.folders')}
+                        onClick={() => {
+                            selectPane('folders');
+                            if (activeSmartView) onSmartViewChange?.(null);
+                        }}
+                    >
+                        <Folder className="h-[18px] w-[18px]" />
+                    </button>
+                    <button
+                        type="button"
+                        className="desktop-rail-btn"
+                        data-active={activeSmartView === 'recents' ? 'true' : undefined}
+                        aria-current={activeSmartView === 'recents' ? 'page' : undefined}
+                        aria-label={t('common.recents')}
+                        title={t('common.recents')}
+                        onClick={() => onSmartViewChange?.('recents')}
+                    >
+                        <Clock3 className="h-[18px] w-[18px]" />
+                    </button>
+                    <button
+                        type="button"
+                        className="desktop-rail-btn"
+                        data-active={pane === 'favorites' || isFavoritesView ? 'true' : undefined}
+                        aria-current={activeSmartView === 'favorites' ? 'page' : undefined}
+                        aria-label={t('common.favorites')}
+                        title={t('common.favorites')}
+                        onClick={() => {
+                            selectPane('favorites');
+                            onSmartViewChange?.('favorites');
+                        }}
+                    >
+                        <Star className="h-[18px] w-[18px]" />
+                    </button>
+                    <button
+                        type="button"
+                        className="desktop-rail-btn"
+                        data-active={activeSmartView === 'offline' ? 'true' : undefined}
+                        aria-current={activeSmartView === 'offline' ? 'page' : undefined}
+                        aria-label={t('common.offline_files')}
+                        title={t('common.offline_files')}
+                        onClick={() => onSmartViewChange?.('offline')}
+                    >
+                        <Database className="h-[18px] w-[18px]" />
+                    </button>
+                    <button
+                        type="button"
+                        className="desktop-rail-btn"
+                        aria-label={t('workspace.tags')}
+                        title={t('workspace.tags')}
+                        onClick={() => window.dispatchEvent(new CustomEvent('workspace-open-tags'))}
+                    >
+                        <Hash className="h-[18px] w-[18px]" />
+                    </button>
+                    <button
+                        type="button"
+                        className="desktop-rail-btn"
+                        data-active={pane === 'insights' || isInsightsView ? 'true' : undefined}
+                        aria-label={t('common.storage_insights')}
+                        title={t('common.storage_insights')}
+                        onClick={() => selectPane('insights')}
+                    >
+                        <BarChart3 className="h-[18px] w-[18px]" />
+                    </button>
+                    {onOpenLibrary && (
+                        <button
+                            type="button"
+                            className="desktop-rail-btn"
+                            aria-label={t('workspace.title')}
+                            title={t('workspace.title')}
+                            onClick={onOpenLibrary}
+                        >
+                            <Files className="h-[18px] w-[18px]" />
+                        </button>
                     )}
                 </div>
-                <button
-                    onClick={() => updateSetting('sidebarCollapsed', !collapsed)}
-                    className={`quiet-control flex items-center justify-center text-app-text-tertiary hover:text-app-text ${collapsed ? 'h-[15px] w-6' : 'h-7 w-7'}`}
-                    title={collapsed ? t('common.expand_sidebar') : t('common.collapse_sidebar')}
-                >
-                    {collapsed ? <ChevronRight className="h-3.5 w-3.5" /> : <ChevronLeft className="h-3.5 w-3.5" />}
-                </button>
-            </div>}
 
-                {collapsed ? <div className="desktop-chrome-row" aria-hidden="true" /> : (
-                    <div className="flex shrink-0 flex-col">
-                        <div className="desktop-chrome-row justify-between">
-                            <span className="text-ui font-medium text-app-text-tertiary">
-                                {t('common.groups')}
-                            </span>
-                            <div className="flex items-center gap-1">
-                                <button
-                                    onClick={() => updateSetting('hideGroups', !settings.hideGroups)}
-                                    className="quiet-control flex h-7 w-7 items-center justify-center text-app-text-tertiary hover:text-app-text"
-                                    title={settings.hideGroups ? t('common.show_groups') : t('common.hide_groups')}
-                                >
-                                    {settings.hideGroups ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                                </button>
-                                {!settings.hideGroups && (
-                                    <button
-                                        onClick={() => {
-                                            setEditingGroup(null);
-                                            setGroupName("");
-                                            setGroupColor("#3B82F6");
-                                            setShowGroupEditor(true);
-                                        }}
-                                        className="quiet-control flex h-7 w-7 items-center justify-center text-app-text-tertiary hover:text-app-text"
-                                        title={t('common.create_group')}
-                                    >
-                                        <Plus className="w-3.5 h-3.5" />
-                                    </button>
-                                )}
-                            </div>
+                <div className="flex flex-col items-center gap-1 pt-2">
+                    {ownerId && (
+                        <div className="desktop-rail-account w-9">
+                            <Suspense fallback={null}>
+                                <AccountTrigger key={ownerId} ownerId={ownerId} collapsed onLogout={onLogout} />
+                            </Suspense>
                         </div>
-
-                        {!settings.hideGroups && showGroupEditor && (
-                            <div className="quiet-surface mx-3 mb-2.5 flex flex-col gap-2.5 p-2.5 ui-enter">
-                                <div>
-                                    <label className="mb-1 block text-badge font-medium text-app-text-secondary">
-                                        {editingGroup ? t('common.edit_group_name') : t('common.new_group_name')}
-                                    </label>
-                                    <input
-                                        autoFocus
-                                        type="text"
-                                        className="quiet-control h-8 w-full border border-app-border bg-app-surface-sunken/50 px-2 text-ui text-app-text outline-none"
-                                        placeholder={t('common.enter_group_name')}
-                                        value={sanitizeDisplayName(groupName)}
-                                        onChange={e => setGroupName(e.target.value)}
-                                    />
+                    )}
+                    <button
+                        type="button"
+                        onClick={onSync}
+                        disabled={isSyncing}
+                        className={`desktop-rail-btn sidebar-sync-action text-app-accent ${isSyncing ? 'cursor-not-allowed opacity-50' : ''}`}
+                        aria-label={isSyncing ? t('common.syncing') : t('common.sync')}
+                        title={isSyncing ? t('common.syncing') : t('common.sync')}
+                    >
+                        <RefreshCw className={`h-4 w-4 ${isSyncing ? 'animate-spin' : ''}`} />
+                    </button>
+                    <div className="w-9">
+                        <SyncStatusBadge collapsed />
+                    </div>
+                    <button
+                        type="button"
+                        onClick={() => updateSetting('sidebarCollapsed', !settings.sidebarCollapsed)}
+                        className="desktop-rail-btn"
+                        aria-label={settings.sidebarCollapsed ? t('common.expand_sidebar') : t('common.collapse_sidebar')}
+                        title={settings.sidebarCollapsed ? t('common.expand_sidebar') : t('common.collapse_sidebar')}
+                    >
+                        {settings.sidebarCollapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
+                    </button>
+                    <div className="relative" ref={accountMenuRef}>
+                        <button
+                            type="button"
+                            onClick={() => setShowAccountMenu(value => !value)}
+                            className="desktop-rail-btn relative"
+                            data-active={showAccountMenu ? 'true' : undefined}
+                            aria-label={t('common.sign_out')}
+                            aria-haspopup="dialog"
+                            aria-expanded={showAccountMenu}
+                            title={isConnected ? t('common.connected_telegram') : t('common.disconnected_telegram')}
+                        >
+                            <LogOut className="h-4 w-4" />
+                            <span className={`absolute bottom-1.5 end-1.5 h-2 w-2 rounded-full ring-2 ring-app-sidebar ${isConnected ? 'bg-app-success' : 'bg-app-danger'}`} />
+                        </button>
+                        {showAccountMenu && (
+                            <div
+                                role="dialog"
+                                aria-label={t('common.sign_out')}
+                                className="quiet-menu absolute bottom-0 start-full z-50 ms-2 flex w-60 flex-col gap-2.5 p-3"
+                            >
+                                <div className="flex items-center gap-2 text-metadata text-app-text-secondary">
+                                    <span className={`h-2 w-2 shrink-0 rounded-full ${isConnected ? 'bg-app-success' : 'bg-app-danger'}`} />
+                                    <span className="truncate">{isConnected ? t('common.connected_telegram') : t('common.disconnected_telegram')}</span>
                                 </div>
+                                {bandwidth && <BandwidthWidget bandwidth={bandwidth} />}
+                                <button
+                                    type="button"
+                                    onClick={() => { setShowAccountMenu(false); onLogout(); }}
+                                    className="quiet-control sidebar-logout-action flex h-8 w-full items-center justify-center gap-1.5 px-2.5 text-badge font-medium text-app-danger"
+                                    title={i18n.t('common.sign_out')}
+                                >
+                                    <LogOut className="h-3.5 w-3.5" />
+                                    {t('common.logout')}
+                                </button>
+                            </div>
+                        )}
+                    </div>
+                </div>
+            </div>
 
-                                <div>
-                                    <label className="mb-1 block text-badge font-medium text-app-text-secondary">
-                                        {t('common.theme_color')}
-                                    </label>
-                                    <div className="flex flex-wrap gap-1.5">
-                                        {PRESET_COLORS.map(color => (
-                                            <button
-                                                key={color}
-                                                onClick={() => setGroupColor(color)}
-                                                className={`w-5 h-5 rounded-full border transition-all ${
-                                                    groupColor === color
-                                                        ? 'border-white scale-110 shadow-md ring-1 ring-telegram-primary'
-                                                        : 'border-transparent hover:scale-105'
-                                                }`}
-                                                style={{ backgroundColor: color }}
-                                            />
-                                        ))}
-                                    </div>
-                                </div>
-
-                                <div className="flex gap-2 justify-end mt-1">
-                                    {editingGroup && (
+            {!settings.sidebarCollapsed && (
+                <div className="flex w-[208px] shrink-0 flex-col">
+                    {pane === 'folders' && (
+                        <>
+                            <div className="desktop-chrome-row justify-between px-3">
+                                <span className="truncate text-ui font-semibold text-app-text">{t('common.folders')}</span>
+                                <div className="flex items-center gap-0.5">
+                                    <button
+                                        type="button"
+                                        onClick={() => updateSetting('hideGroups', !settings.hideGroups)}
+                                        className="quiet-control flex h-7 w-7 items-center justify-center text-app-text-tertiary hover:text-app-text"
+                                        aria-label={settings.hideGroups ? t('common.show_groups') : t('common.hide_groups')}
+                                        title={settings.hideGroups ? t('common.show_groups') : t('common.hide_groups')}
+                                    >
+                                        {settings.hideGroups ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                                    </button>
+                                    {!settings.hideGroups && (
                                         <button
-                                            onClick={() => handleDeleteGroupClick(editingGroup.id)}
-                                            className="mr-auto p-1.5 text-red-500 hover:bg-red-500/10 rounded transition-colors"
-                                            title={t('common.delete_group')}
+                                            type="button"
+                                            onClick={() => {
+                                                setEditingGroup(null);
+                                                setGroupName("");
+                                                setGroupColor("#3B82F6");
+                                                setShowGroupEditor(true);
+                                            }}
+                                            className="quiet-control flex h-7 w-7 items-center justify-center text-app-text-tertiary hover:text-app-text"
+                                            aria-label={t('common.create_group')}
+                                            title={t('common.create_group')}
                                         >
-                                            <Trash2 className="w-3.5 h-3.5" />
+                                            <Plus className="h-3.5 w-3.5" />
                                         </button>
                                     )}
                                     <button
-                                        onClick={() => {
-                                            setShowGroupEditor(false);
-                                            setEditingGroup(null);
-                                        }}
-                                        className="quiet-control flex h-7 items-center gap-1 px-2 text-badge font-medium text-app-text-secondary hover:text-app-text"
+                                        type="button"
+                                        onClick={() => setShowNewFolderInput(true)}
+                                        className="quiet-control flex h-7 w-7 items-center justify-center text-app-accent hover:bg-app-hover"
+                                        aria-label={t('common.create_folder')}
+                                        title={t('common.create_folder')}
                                     >
-                                        <X className="w-3 h-3" />
-                                        {t('common.cancel')}
-                                    </button>
-                                    <button
-                                        onClick={handleSaveGroup}
-                                        disabled={!groupName.trim()}
-                                        className="quiet-control flex h-7 items-center gap-1 bg-app-accent px-2.5 text-badge font-medium text-app-accent-contrast hover:bg-app-accent-hover disabled:opacity-50"
-                                    >
-                                        <Check className="w-3 h-3" />
-                                        {t('common.save')}
+                                        <FolderPlus className="h-3.5 w-3.5" />
                                     </button>
                                 </div>
                             </div>
-                        )}
 
-                        {!settings.hideGroups && (
-                            <div 
-                                className="group-tabs-scroll flex items-center gap-2 overflow-x-auto px-3 pb-2.5 pt-2"
-                                style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
-                            >
-                                <style>{`
-                                    .group-tabs-scroll::-webkit-scrollbar {
-                                        display: none;
-                                    }
-                                `}</style>
-                                <GroupTab
-                                    id="group-tab-all"
-                                    groupId="all"
-                                    label={t('common.all')}
-                                    active={activeGroupId === 'all'}
-                                    onClick={() => setActiveGroupId('all')}
-                                    isSortable={false}
-                                />
-                                <GroupTab
-                                    id="group-tab-unassigned"
-                                    groupId={null}
-                                    label={t('common.unassigned')}
-                                    active={activeGroupId === null}
-                                    onClick={() => setActiveGroupId(null)}
-                                    isSortable={false}
+                            <div className="px-2.5 pb-1.5 pt-2">
+                                <div className="flex h-7 items-center gap-1.5 rounded-control border border-app-border-subtle bg-app-surface-sunken/50 px-2 focus-within:border-app-accent/60">
+                                    <Search className="h-3 w-3 shrink-0 text-app-text-tertiary" aria-hidden="true" />
+                                    <input
+                                        type="text"
+                                        value={folderQuery}
+                                        onChange={event => setFolderQuery(event.target.value)}
+                                        placeholder={t('common.folders')}
+                                        aria-label={t('common.folders')}
+                                        className="min-w-0 flex-1 bg-transparent text-xs text-app-text outline-none placeholder:text-app-text-tertiary"
+                                    />
+                                    {folderQuery && (
+                                        <button
+                                            type="button"
+                                            onClick={() => setFolderQuery('')}
+                                            aria-label={t('common.clear')}
+                                            className="text-app-text-tertiary hover:text-app-text"
+                                        >
+                                            <X className="h-3 w-3" />
+                                        </button>
+                                    )}
+                                </div>
+                            </div>
+
+                            {!settings.hideGroups && showGroupEditor && (
+                                <div className="quiet-surface mx-2.5 mb-2 flex flex-col gap-2.5 p-2.5 ui-enter">
+                                    <div>
+                                        <label className="mb-1 block text-badge font-medium text-app-text-secondary">
+                                            {editingGroup ? t('common.edit_group_name') : t('common.new_group_name')}
+                                        </label>
+                                        <input
+                                            autoFocus
+                                            type="text"
+                                            className="quiet-control h-8 w-full border border-app-border bg-app-surface-sunken/50 px-2 text-ui text-app-text outline-none"
+                                            placeholder={t('common.enter_group_name')}
+                                            value={sanitizeDisplayName(groupName)}
+                                            onChange={e => setGroupName(e.target.value)}
+                                        />
+                                    </div>
+
+                                    <div>
+                                        <label className="mb-1 block text-badge font-medium text-app-text-secondary">
+                                            {t('common.theme_color')}
+                                        </label>
+                                        <div className="flex flex-wrap gap-1.5">
+                                            {PRESET_COLORS.map(color => (
+                                                <button
+                                                    key={color}
+                                                    type="button"
+                                                    onClick={() => setGroupColor(color)}
+                                                    className={`h-5 w-5 rounded-full border transition-all ${
+                                                        groupColor === color
+                                                            ? 'scale-110 border-white shadow-md ring-1 ring-telegram-primary'
+                                                            : 'border-transparent hover:scale-105'
+                                                    }`}
+                                                    style={{ backgroundColor: color }}
+                                                />
+                                            ))}
+                                        </div>
+                                    </div>
+
+                                    <div className="mt-1 flex justify-end gap-2">
+                                        {editingGroup && (
+                                            <button
+                                                type="button"
+                                                onClick={() => handleDeleteGroupClick(editingGroup.id)}
+                                                className="mr-auto rounded p-1.5 text-red-500 transition-colors hover:bg-red-500/10"
+                                                title={t('common.delete_group')}
+                                            >
+                                                <Trash2 className="h-3.5 w-3.5" />
+                                            </button>
+                                        )}
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setShowGroupEditor(false);
+                                                setEditingGroup(null);
+                                            }}
+                                            className="quiet-control flex h-7 items-center gap-1 px-2 text-badge font-medium text-app-text-secondary hover:text-app-text"
+                                        >
+                                            <X className="h-3 w-3" />
+                                            {t('common.cancel')}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={handleSaveGroup}
+                                            disabled={!groupName.trim()}
+                                            className="quiet-control flex h-7 items-center gap-1 bg-app-accent px-2.5 text-badge font-medium text-app-accent-contrast hover:bg-app-accent-hover disabled:opacity-50"
+                                        >
+                                            <Check className="h-3 w-3" />
+                                            {t('common.save')}
+                                        </button>
+                                    </div>
+                                </div>
+                            )}
+
+                            {!settings.hideGroups && (
+                                <div
+                                    className="group-tabs-scroll flex items-center gap-1.5 overflow-x-auto px-2.5 pb-2 pt-0.5"
+                                    style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
+                                >
+                                    <GroupTab
+                                        id="group-tab-all"
+                                        groupId="all"
+                                        label={t('common.all')}
+                                        active={activeGroupId === 'all'}
+                                        onClick={() => setActiveGroupId('all')}
+                                        isSortable={false}
+                                    />
+                                    <GroupTab
+                                        id="group-tab-unassigned"
+                                        groupId={null}
+                                        label={t('common.unassigned')}
+                                        active={activeGroupId === null}
+                                        onClick={() => setActiveGroupId(null)}
+                                        isSortable={false}
+                                    />
+                                    <SortableContext
+                                        items={groups.map(g => `group-tab-${g.id}`)}
+                                        strategy={horizontalListSortingStrategy}
+                                    >
+                                        {groups.map(group => (
+                                            <GroupTab
+                                                key={group.id}
+                                                id={`group-tab-${group.id}`}
+                                                groupId={group.id}
+                                                label={sanitizeDisplayName(group.name)}
+                                                colorHex={group.color_hex}
+                                                active={activeGroupId === group.id}
+                                                onClick={() => setActiveGroupId(group.id)}
+                                                onEdit={() => {
+                                                    setEditingGroup(group);
+                                                    setGroupName(group.name);
+                                                    setGroupColor(group.color_hex || "#3B82F6");
+                                                    setShowGroupEditor(true);
+                                                }}
+                                            />
+                                        ))}
+                                    </SortableContext>
+                                </div>
+                            )}
+
+                            <nav className="custom-scrollbar min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 pb-2">
+                                <SidebarItem
+                                    icon={HardDrive}
+                                    label={t('common.saved_messages')}
+                                    active={activeFolderId === null && !activeSmartView}
+                                    onClick={() => { onSmartViewChange?.(null); setActiveFolderId(null); }}
+                                    folderId={null}
+                                    collapsed={false}
                                 />
                                 <SortableContext
-                                    items={groups.map(g => `group-tab-${g.id}`)}
-                                    strategy={horizontalListSortingStrategy}
+                                    items={filteredFolders.map(folder => `folder-${folder.id}`)}
+                                    strategy={verticalListSortingStrategy}
                                 >
-                                    {groups.map(group => (
-                                        <GroupTab
-                                            key={group.id}
-                                            id={`group-tab-${group.id}`}
-                                            groupId={group.id}
-                                            label={sanitizeDisplayName(group.name)}
-                                            colorHex={group.color_hex}
-                                            active={activeGroupId === group.id}
-                                            onClick={() => setActiveGroupId(group.id)}
-                                            onEdit={() => {
-                                                setEditingGroup(group);
-                                                setGroupName(group.name);
-                                                setGroupColor(group.color_hex || "#3B82F6");
-                                                setShowGroupEditor(true);
-                                            }}
+                                    {filteredFolders.map(folder => (
+                                        <SidebarItem
+                                            key={folder.id}
+                                            icon={Folder}
+                                            label={sanitizeDisplayName(folder.name)}
+                                            active={activeFolderId === folder.id && !activeSmartView}
+                                            onClick={() => { onSmartViewChange?.(null); setActiveFolderId(folder.id); }}
+                                            onDelete={() => onDelete(folder.id, folder.name)}
+                                            onRename={() => onRename(folder.id, folder.name)}
+                                            onToggleVisibility={() => onToggleVisibility(folder.id, folder.name, !!(folder.is_public || folder.username))}
+                                            onExportInvite={() => onExportInvite(folder.id, folder.name)}
+                                            folderId={folder.id}
+                                            isPublic={!!(folder.is_public || folder.username)}
+                                            collapsed={false}
+                                            groups={groups}
+                                            onAssignFolderToGroup={onAssignFolderToGroup}
                                         />
                                     ))}
                                 </SortableContext>
-                            </div>
-                        )}
-                    </div>
-                )}
+                            </nav>
+                            {!isConnected && (
+                                <div className="flex shrink-0 items-center gap-2 border-t border-app-border-subtle px-3 py-1.5 text-metadata text-app-danger" role="status">
+                                    <span className="h-2 w-2 shrink-0 rounded-full bg-app-danger" />
+                                    <span className="truncate">{t('common.disconnected_telegram')}</span>
+                                </div>
+                            )}
+                        </>
+                    )}
 
-                {/* Scrollable folder list */}
-                <nav className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 py-2">
-                    {!windows && <>
-                        {smartViews.map(renderSmartViewButton)}
-                        {!collapsed && <p className="px-2.5 pb-1 pt-3 text-[10px] font-semibold uppercase tracking-wider text-app-text-tertiary">{t('common.storage_insights')}</p>}
-                        {insights.map(renderSmartViewButton)}
-                        {!collapsed && <div className="my-2 h-px bg-app-border-subtle" />}
-                    </>}
-                    <SidebarItem
-                        icon={HardDrive}
-                        label={t('common.saved_messages')}
-                        active={activeFolderId === null && !activeSmartView}
-                        onClick={() => { onSmartViewChange?.(null); setActiveFolderId(null); }}
-                        folderId={null}
-                        collapsed={collapsed}
-                    />
-                    <SortableContext
-                        items={filteredFolders.map(folder => `folder-${folder.id}`)}
-                        strategy={verticalListSortingStrategy}
-                    >
-                        {filteredFolders.map(folder => (
-                            <SidebarItem
-                                key={folder.id}
-                                icon={Folder}
-                                label={sanitizeDisplayName(folder.name)}
-                                active={activeFolderId === folder.id && !activeSmartView}
-                                onClick={() => { onSmartViewChange?.(null); setActiveFolderId(folder.id); }}
-                                onDelete={() => onDelete(folder.id, folder.name)}
-                                onRename={() => onRename(folder.id, folder.name)}
-                                onToggleVisibility={() => onToggleVisibility(folder.id, folder.name, !!(folder.is_public || folder.username))}
-                                onExportInvite={() => onExportInvite(folder.id, folder.name)}
-                                folderId={folder.id}
-                                isPublic={!!(folder.is_public || folder.username)}
-                                collapsed={collapsed}
-                                groups={groups}
-                                onAssignFolderToGroup={onAssignFolderToGroup}
-                            />
-                        ))}
-                    </SortableContext>
-                </nav>
-            {/* Sticky Create Folder section — always visible above the footer */}
-            {!collapsed && (
-                <div className="shrink-0 overflow-y-auto border-t border-app-border-subtle px-2 py-2" style={{ maxHeight: '40%' }}>
-                    <button
-                        onClick={() => setShowNewFolderInput(true)}
-                        className="quiet-control flex h-9 w-full items-center gap-2 border border-dashed border-app-border px-3 text-ui font-medium text-app-text-secondary hover:border-app-border-strong hover:text-app-text"
-                    >
-                        <Plus className="w-4 h-4" />
-                        {t('common.create_folder')}
-                    </button>
-                    {hasStoredSettings && settings.showExistingFolderTip && (
-                        <Suspense fallback={<div className="min-h-11" aria-hidden="true" />}>
-                            <ExistingChannelHelp />
-                        </Suspense>
+                    {pane === 'favorites' && (
+                        <>
+                            <div className="desktop-chrome-row justify-between px-3">
+                                <span className="truncate text-ui font-semibold text-app-text">{t('common.favorites')}</span>
+                            </div>
+                            <nav className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 py-2">
+                                {([
+                                    ['favorites', Star, t('common.favorites')],
+                                    ['pinned', Pin, t('common.pinned')],
+                                ] as const).map(renderSmartViewButton)}
+                            </nav>
+                        </>
+                    )}
+
+                    {pane === 'insights' && (
+                        <>
+                            <div className="desktop-chrome-row justify-between px-3">
+                                <span className="truncate text-ui font-semibold text-app-text">{t('common.storage_insights')}</span>
+                            </div>
+                            <nav className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 py-2">
+                                {([
+                                    ['large', FileWarning, t('common.large_files')],
+                                    ['old', CalendarClock, t('common.old_files')],
+                                    ['duplicates', Copy, t('common.duplicates')],
+                                ] as const).map(renderSmartViewButton)}
+                            </nav>
+                        </>
                     )}
                 </div>
             )}
 
-            {!windows && <div className={`flex flex-col border-t border-app-border-subtle p-2 ${collapsed ? 'items-center gap-2' : 'gap-2'}`}>
-                {ownerId && <Suspense fallback={null}>
-                    <AccountTrigger key={ownerId} ownerId={ownerId} collapsed={collapsed} onLogout={onLogout} />
-                </Suspense>}
-                <SyncStatusBadge collapsed={collapsed} />
-                {collapsed ? (
-                    <>
-                        <div
-                            className={`h-2 w-2 flex-shrink-0 rounded-full ${isConnected ? 'bg-app-success' : 'bg-app-danger'}`}
-                            title={isConnected ? t('common.connected_telegram') : t('common.disconnected_telegram')}
-                        />
-                        <button
-                            onClick={onSync}
-                            disabled={isSyncing}
-                            className={`quiet-control sidebar-sync-action p-2 text-app-accent ${isSyncing ? 'cursor-not-allowed opacity-50' : ''}`}
-                            title={isSyncing ? t('common.syncing') : t('common.sync')}
-                        >
-                            <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin' : ''}`} />
-                        </button>
-                        <button
-                            onClick={onLogout}
-                            className="quiet-control sidebar-logout-action p-2 text-app-danger"
-                            title={t('common.logout')}
-                        >
-                            <LogOut className="w-4 h-4" />
-                        </button>
-                    </>
-                ) : (
-                    <>
-                        <div className="flex items-center gap-2 text-metadata text-app-text-secondary">
-                            <div className={`h-2 w-2 rounded-full ${isConnected ? 'bg-app-success' : 'bg-app-danger'}`}></div>
-                            <span>{isConnected ? t('common.connected_telegram') : t('common.disconnected_telegram')}</span>
-                        </div>
-
-                        <div className="flex gap-2">
-                            <button
-                                onClick={onSync}
-                                disabled={isSyncing}
-                                className={`quiet-control sidebar-sync-action flex h-[30px] flex-1 items-center justify-center gap-1.5 px-2.5 text-badge font-medium text-app-accent ${isSyncing ? 'cursor-not-allowed opacity-50' : ''}`}
-                                title={i18n.t('workspace.scan')}
-                            >
-                                <RefreshCw className={`w-3 h-3 ${isSyncing ? 'animate-spin' : ''}`} />
-                                {isSyncing ? t('common.syncing') : t('common.sync')}
-                            </button>
-                            <button
-                                onClick={onLogout}
-                                className="quiet-control sidebar-logout-action flex h-[30px] flex-1 items-center justify-center gap-1.5 px-2.5 text-badge font-medium text-app-danger"
-                                title={i18n.t('common.sign_out')}
-                            >
-                                <LogOut className="w-3 h-3" />
-                                {t('common.logout')}
-                            </button>
-                        </div>
-
-                        {bandwidth && <BandwidthWidget bandwidth={bandwidth} />}
-                    </>
-                )}
-            </div>}
-            </div>
             {showNewFolderInput && (
                 <CreateFolderDialog onClose={() => setShowNewFolderInput(false)} onCreate={onCreate} />
             )}

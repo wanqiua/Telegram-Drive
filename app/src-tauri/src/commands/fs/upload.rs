@@ -46,7 +46,7 @@ pub(super) enum VideoUploadMode {
 
 impl VideoUploadMode {
     pub(super) fn parse(value: Option<&str>) -> Result<Self, String> {
-        match value.unwrap_or("file") {
+        match value.unwrap_or("media") {
             "file" => Ok(Self::File),
             "media" => Ok(Self::Media),
             _ => Err("[POLICY_REJECTED] Unknown video upload mode".to_string()),
@@ -245,7 +245,7 @@ pub(crate) async fn upload_local_file(
         .await
 }
 
-pub(super) async fn cmd_upload_file_inner(
+pub(crate) async fn cmd_upload_file_inner(
     request: LocalUpload,
     context: TransferContext<'_>,
     admitted_upload: Option<BandwidthReservation>,
@@ -257,9 +257,24 @@ pub(super) async fn cmd_upload_file_inner(
     )
     .await?;
 
-    let plaintext_size = upload_publication::source_size(&request.path).await?;
     let protection_mode = UploadProtectionMode::parse(request.options.protection_mode.as_deref())?;
     let video_upload_mode = VideoUploadMode::parse(request.options.video_upload_mode.as_deref())?;
+    #[cfg(desktop)]
+    if protection_mode == UploadProtectionMode::Standard
+        && request.sync_path.is_none()
+        && upload_publication::copy_intent().is_none()
+        && crate::media_split::recoverable(&request, &transfer_account)?
+        && !crate::multipart::existing(&request, &transfer_account).await?
+    {
+        drop(admitted_upload);
+        return Box::pin(crate::media_split::upload(
+            &request,
+            &context.app_handle,
+            &transfer_account,
+        ))
+        .await;
+    }
+    let plaintext_size = upload_publication::source_size(&request.path).await?;
 
     super::validate_zip_size(
         &context.app_handle,
@@ -267,6 +282,22 @@ pub(super) async fn cmd_upload_file_inner(
         plaintext_size,
         protection_mode != UploadProtectionMode::Standard,
     )?;
+    #[cfg(desktop)]
+    if crate::media_split::eligible(
+        &request.path,
+        plaintext_size,
+        protection_mode.registry_name(),
+        request.sync_path.is_some(),
+    ) && !crate::multipart::existing(&request, &transfer_account).await?
+    {
+        drop(admitted_upload);
+        return Box::pin(crate::media_split::upload(
+            &request,
+            &context.app_handle,
+            &transfer_account,
+        ))
+        .await;
+    }
     #[cfg(desktop)]
     if crate::multipart::required(&request, &transfer_account, plaintext_size).await? {
         drop(admitted_upload);
@@ -351,6 +382,15 @@ pub(super) async fn cmd_upload_file_inner(
     let video_metadata =
         prepare_video_upload_metadata(&path, &file_name, video_upload_mode).await?;
     let video_caption = video_filename_caption_text(&file_name, video_filename_caption);
+    #[cfg(desktop)]
+    let audio_metadata = if video_upload_mode == VideoUploadMode::Media {
+        crate::media_split::audio_metadata(&path, &app_handle, &transfer_account, &mut cancel_rx)
+            .await?
+    } else {
+        None
+    };
+    #[cfg(feature = "native-e2e")]
+    crate::native_e2e::flood_wait::before_publish(&app_handle, &tid, &mut cancel_rx).await?;
     #[cfg(feature = "native-e2e")]
     if let Some(result) = crate::native_e2e::flood_wait::publish(&app_handle, &path, &tid) {
         return result;
@@ -404,8 +444,6 @@ pub(super) async fn cmd_upload_file_inner(
         None => BandwidthReservation::upload(bw_state.inner().clone(), size)?,
     };
 
-    emit_upload_event(&app_handle, &tid, 0, 0, size);
-
     // A large upload continues an earlier attempt for the same unchanged file.
     let resumable = if size > RESUMABLE_FROM_BYTES {
         Some(ResumableUpload::new(
@@ -417,7 +455,25 @@ pub(super) async fn cmd_upload_file_inner(
         None
     };
 
-    let bytes_counter = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let initial_resumed_bytes = match &resumable {
+        Some(job) => job.resumed_bytes(size).await.unwrap_or(0),
+        None => 0,
+    };
+    let initial_percent = if size > 0 {
+        ((initial_resumed_bytes as f64 / size as f64) * 100.0).min(99.0) as u8
+    } else {
+        0
+    };
+    emit_upload_event(
+        &app_handle,
+        &tid,
+        initial_percent,
+        initial_resumed_bytes,
+        size,
+    );
+
+    let bytes_counter =
+        std::sync::Arc::new(std::sync::atomic::AtomicU64::new(initial_resumed_bytes));
     let _progress = spawn_upload_progress(
         &app_handle,
         state.cancelled_transfers.clone(),
@@ -487,8 +543,12 @@ pub(super) async fn cmd_upload_file_inner(
         let digest = reader.finish(size);
         #[cfg(desktop)]
         let (media, caption) = (
-            upload_publication::document(uploaded_file.clone(), None),
-            String::new(),
+            upload_publication::document(uploaded_file.clone(), audio_metadata.clone()),
+            if audio_metadata.is_some() {
+                file_name.clone()
+            } else {
+                String::new()
+            },
         );
         #[cfg(not(desktop))]
         let message = prepare_file_message(video_metadata, video_caption.clone(), uploaded_file);

@@ -145,7 +145,7 @@ export function ThemesTab() {
                     ))}
                 </div>
                 <p className="text-xs leading-relaxed text-app-text-tertiary">
-                    Default restores the Quiet Utility theme. System follows your device, while presets and custom themes override these standard modes.
+                    {t('settings.theme_modes_hint')}
                 </p>
             </div>
 

@@ -52,7 +52,9 @@ pub(crate) trait NotificationHost: Send + Sync {
     fn update_tray(&self, summary: TransferSummary, revision: u64);
     fn deliver(&self, title: String, body: String) -> Result<(), String>;
     #[cfg(feature = "native-e2e")]
-    fn pending_drained(&self) {}
+    fn pending_drained(&self, _ids: &[&str]) {}
+    #[cfg(feature = "native-e2e")]
+    fn flush_observed(&self, _stage: &str, _count: usize) {}
     #[cfg(feature = "native-e2e")]
     fn before_receipt_write(&self, _count: usize) {}
     #[cfg(feature = "native-e2e")]
@@ -312,7 +314,12 @@ impl DesktopNotificationCoordinator {
             })
             .unwrap_or_default();
         #[cfg(feature = "native-e2e")]
-        self.host.pending_drained();
+        self.host.pending_drained(
+            &candidates
+                .iter()
+                .map(|candidate| candidate.receipt.transfer_id.as_str())
+                .collect::<Vec<_>>(),
+        );
         if candidates.is_empty() {
             return;
         }
@@ -329,12 +336,17 @@ impl DesktopNotificationCoordinator {
             if !notification_category_enabled(&preferences, category)
                 || (!preferences.notify_while_visible && self.host.visible_and_focused())
             {
+                #[cfg(feature = "native-e2e")]
+                self.host
+                    .flush_observed("pre_claim_suppressed", candidates.len());
                 continue;
             }
             let claimed: Vec<_> = candidates
                 .into_iter()
                 .filter(|candidate| self.claim_receipt(candidate.receipt.clone()))
                 .collect();
+            #[cfg(feature = "native-e2e")]
+            self.host.flush_observed("claimed", claimed.len());
             if claimed.is_empty() {
                 continue;
             }
@@ -344,10 +356,15 @@ impl DesktopNotificationCoordinator {
             if !notification_category_enabled(&preferences, category)
                 || (!preferences.notify_while_visible && self.host.visible_and_focused())
             {
+                #[cfg(feature = "native-e2e")]
+                self.host
+                    .flush_observed("post_claim_suppressed", claimed.len());
                 continue;
             }
             let (title, body) =
                 notification_copy(category, &claimed, &preferences, self.host.language());
+            #[cfg(feature = "native-e2e")]
+            self.host.flush_observed("delivery_attempt", claimed.len());
             if let Err(error) = self.host.deliver(title, body) {
                 log::warn!("Desktop notification service is unavailable: {error}");
             }
@@ -383,6 +400,9 @@ impl DesktopNotificationCoordinator {
         #[cfg(feature = "native-e2e")]
         self.host.before_receipt_write(snapshot.len());
         if let Err(error) = persist_json_atomically(&self.receipts_path, &snapshot) {
+            #[cfg(feature = "native-e2e")]
+            self.host
+                .flush_observed("receipt_persist_error", snapshot.len());
             log::warn!("Could not persist notification deduplication state: {error}");
         }
         #[cfg(feature = "native-e2e")]

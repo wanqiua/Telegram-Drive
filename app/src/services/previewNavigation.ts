@@ -1,9 +1,10 @@
 import type { TelegramFile } from '../types';
+import { fileLocationKey } from './fileIdentity';
 
 // Message numbers are unique only inside a Telegram peer. Saved Messages is
 // represented by null; include that location in both navigation and React keys.
 export function previewFileKey(file: TelegramFile): string {
-    return `${file.folder_id ?? 'home'}:${file.id}`;
+    return fileLocationKey(file);
 }
 
 export function samePreviewFile(left: TelegramFile, right: TelegramFile): boolean {

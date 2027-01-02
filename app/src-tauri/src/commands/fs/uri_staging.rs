@@ -349,7 +349,7 @@ pub(super) async fn inspect_mp4_video(
 /// applying Markdown/HTML parsing to literal filenames. Encrypted uploads never
 /// use this caption path: their metadata stays inside the encrypted envelope.
 #[cfg(desktop)]
-pub(super) fn video_filename_caption_text(filename: &str, enabled: Option<bool>) -> String {
+pub(crate) fn video_filename_caption_text(filename: &str, enabled: Option<bool>) -> String {
     crate::desktop_video_upload::caption(filename, enabled)
 }
 
@@ -364,7 +364,7 @@ pub(crate) struct ProgressReader {
 }
 
 impl ProgressReader {
-    pub(super) async fn from_source(
+    pub(crate) async fn from_source(
         path: &str,
         counter: Arc<std::sync::atomic::AtomicU64>,
         size: u64,
@@ -554,7 +554,7 @@ impl Drop for UploadCancellation {
     }
 }
 
-pub(super) struct UploadStreamSpec<'a> {
+pub(crate) struct UploadStreamSpec<'a> {
     pub total_bytes: u64,
     pub remote_name: String,
     pub checkpoint: Option<&'a ProtectedCheckpoint>,
@@ -562,7 +562,7 @@ pub(super) struct UploadStreamSpec<'a> {
 
 /// Send `reader`, positioned at the first byte, to Telegram. A resumable
 /// upload skips the parts an earlier attempt delivered.
-pub(super) async fn send_upload_stream<R: tokio::io::AsyncRead + Unpin + Send>(
+pub(crate) async fn send_upload_stream<R: tokio::io::AsyncRead + Unpin + Send>(
     client: &grammers_client::Client,
     resumable: Option<&ResumableUpload>,
     reader: &mut R,
@@ -575,40 +575,61 @@ pub(super) async fn send_upload_stream<R: tokio::io::AsyncRead + Unpin + Send>(
         remote_name,
         checkpoint,
     } = spec;
-    let upload = async {
-        match resumable {
-            Some(resumable) => {
-                let sink = crate::resumable_upload::PacedSink {
-                    sink: TelegramSink(client.clone()),
-                    traffic: traffic.clone(),
-                };
-                match resumable
-                    .upload(&sink, reader, total_bytes, &remote_name, checkpoint)
-                    .await
-                {
-                    Ok(parts) => {
-                        let resumed = parts.resumed_parts > 0;
-                        if resumed {
-                            log::info!(
-                                "Upload continued after {} of {} parts",
-                                parts.resumed_parts,
-                                parts.total_parts
-                            );
-                        }
-                        Ok(SentParts::Done {
-                            file: parts.into_uploaded(),
-                            resumed,
-                        })
+    match resumable {
+        Some(resumable) => {
+            let sink = crate::resumable_upload::PacedSink {
+                sink: TelegramSink(client.clone()),
+                traffic: traffic.clone(),
+            };
+            match resumable
+                .upload_cancellable(
+                    &sink,
+                    reader,
+                    total_bytes,
+                    &remote_name,
+                    checkpoint,
+                    Some(cancel),
+                )
+                .await
+            {
+                Ok(parts) => {
+                    let resumed = parts.resumed_parts > 0;
+                    if resumed {
+                        log::info!(
+                            "Upload continued after {} of {} parts",
+                            parts.resumed_parts,
+                            parts.total_parts
+                        );
                     }
-                    Err(UploadError::Stale(reason)) => {
-                        log::info!("Upload starts over: {reason}");
-                        Ok(SentParts::Restart)
-                    }
-                    Err(UploadError::Failed(error)) => Err(error),
+                    Ok(SentParts::Done {
+                        file: parts.into_uploaded(),
+                        resumed,
+                    })
                 }
+                Err(UploadError::Stale(reason)) => {
+                    log::info!("Upload starts over: {reason}");
+                    Ok(SentParts::Restart)
+                }
+                Err(UploadError::Cancelled) => Ok(SentParts::Cancelled),
+                Err(UploadError::Failed(error)) => Err(error),
             }
-            None => {
+        }
+        None => {
+            let upload = async {
                 let mut reader = crate::traffic::Reader::new(reader, traffic.clone());
+                #[cfg(feature = "native-e2e")]
+                if crate::native_e2e::split_remote::upload_part_limit().is_some() {
+                    let file = crate::native_e2e::split_remote::transmit(
+                        &mut reader,
+                        total_bytes,
+                        remote_name,
+                    )
+                    .await?;
+                    return Ok(SentParts::Done {
+                        file,
+                        resumed: false,
+                    });
+                }
                 #[cfg(feature = "native-e2e")]
                 if crate::native_e2e::upload_dedup::me().is_some() {
                     let file = crate::native_e2e::upload_dedup::transmit(
@@ -630,12 +651,12 @@ pub(super) async fn send_upload_stream<R: tokio::io::AsyncRead + Unpin + Send>(
                         resumed: false,
                     })
                     .map_err(map_error)
+            };
+            tokio::select! {
+                result = upload => result,
+                _ = cancel => Ok(SentParts::Cancelled),
             }
         }
-    };
-    tokio::select! {
-        result = upload => result,
-        _ = cancel => Ok(SentParts::Cancelled),
     }
 }
 

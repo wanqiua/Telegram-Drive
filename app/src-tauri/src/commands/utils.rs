@@ -38,7 +38,8 @@ pub async fn resolve_peer(
         .await
     } else {
         #[cfg(feature = "native-e2e")]
-        if let Some(user) = crate::native_e2e::upload_dedup::me()
+        if let Some(user) = crate::native_e2e::split_remote::me()
+            .or_else(crate::native_e2e::upload_dedup::me)
             .or_else(crate::native_e2e::encrypted_moves::me)
             .or_else(crate::native_e2e::multipart::me)
         {

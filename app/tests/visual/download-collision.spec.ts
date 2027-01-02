@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 
 for (const width of [390, 1280]) {
-    test(`Download policy ${width}px requires an explicit choice and safely resets`, async ({ page }, testInfo) => {
+    test(`Download policy ${width}px requires an explicit choice and safely resets`, { tag: '@dev-fixture' }, async ({ page }, testInfo) => {
         await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
         await page.addInitScript(() => { Object.assign(window, { downloadDecisions: [] }); });
         await page.route('**/__collision_browser', route => route.fulfill({ contentType: 'text/html', body: `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1" /></head><body><div id="collision-fixture"></div><script type="module">import RefreshRuntime from "/@react-refresh";RefreshRuntime.injectIntoGlobalHook(window);window.$RefreshReg$=()=>{};window.$RefreshSig$=()=>(type)=>type;window.__vite_plugin_react_preamble_installed__=true;</script><script type="module" src="/src/components/dev/DownloadCollisionBrowserFixture.tsx"></script></body></html>` }));

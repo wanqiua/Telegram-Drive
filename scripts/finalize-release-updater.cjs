@@ -5,6 +5,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { verify } = require('./release-tag-policy.cjs');
 const { verifyInstaller } = require('./finalize-windows-updater.cjs');
+const { releasePublicKey } = require('./release-signing.cjs');
 (async () => {
   if (process.argv.length !== 3 || process.env.GITHUB_REPOSITORY !== 'caamer20/Telegram-Drive') throw new Error('Expected this repository and one release directory.');
   const directory = path.resolve(process.argv[2]);
@@ -13,7 +14,7 @@ const { verifyInstaller } = require('./finalize-windows-updater.cjs');
   const latest = path.join(directory, 'latest.json');
   const manifest = JSON.parse(fs.readFileSync(latest, 'utf8'));
   if (manifest.version !== version) throw new Error('Existing updater version differs from the release.');
-  const config = JSON.parse(fs.readFileSync('app/src-tauri/tauri.conf.json', 'utf8'));
+  const publicKey = releasePublicKey();
   const windows = `Telegram.Drive_${version}_x64-setup.exe`;
   const image = `Telegram.Drive_${version}_amd64.AppImage`;
   const files = {
@@ -31,7 +32,7 @@ const { verifyInstaller } = require('./finalize-windows-updater.cjs');
     const signature = fs.readFileSync(sidecar, 'utf8');
     const labels = [name.replace(/^Telegram\.Drive/, 'Telegram Drive')];
     if (name.endsWith('.app.tar.gz')) labels.push('Telegram Drive.app.tar.gz');
-    await verifyInstaller(file, config.plugins.updater.pubkey, signature, version, labels);
+    await verifyInstaller(file, publicKey, signature, version, labels);
     verified.set(name, signature);
   }
   const base = 'https://github.com/caamer20/Telegram-Drive/releases/download/' + release.tag + '/';

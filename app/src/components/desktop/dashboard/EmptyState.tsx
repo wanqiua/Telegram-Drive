@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '../../ui';
 
 interface EmptyStateProps {
-    onUpload: () => void;
+    onUpload?: () => void;
 }
 
 export function EmptyState({ onUpload }: EmptyStateProps) {
@@ -19,10 +19,11 @@ export function EmptyState({ onUpload }: EmptyStateProps) {
             </div>
 
             <h3 className="mb-1.5 text-app-title font-semibold text-app-text">
-                This folder is empty
+                {t(onUpload ? 'ui_copy.empty_folder_title' : 'workspace.no_matches')}
             </h3>
+            {onUpload && <>
             <p className="mb-5 max-w-sm text-ui text-app-text-secondary">
-                Drag and drop files here, or click the button below to upload from your computer.
+                {t('ui_copy.empty_folder_body')}
             </p>
 
             <Button
@@ -33,9 +34,10 @@ export function EmptyState({ onUpload }: EmptyStateProps) {
             >
                 {t('common.upload_file')}
             </Button>
+            </>}
 
             <p className="mt-5 text-badge text-app-text-tertiary">
-                Tip: Use <kbd className="rounded-control border border-app-border bg-app-surface-sunken/45 px-1.5 py-0.5 font-mono text-app-text-secondary">Ctrl/Cmd + F</kbd> to search
+                {t('ui_copy.empty_folder_tip_prefix')} <kbd className="rounded-control border border-app-border bg-app-surface-sunken/45 px-1.5 py-0.5 font-mono text-app-text-secondary">Ctrl/Cmd + F</kbd> {t('ui_copy.empty_folder_tip_suffix')}
             </p>
         </div>
     );

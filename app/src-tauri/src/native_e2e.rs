@@ -2,17 +2,28 @@
 //!
 //! The protocol drives production storage, crypto and loopback HTTP services.
 //! It does not simulate a Tauri window or claim authenticated Telegram coverage.
+mod assets;
 pub(crate) mod encrypted_moves;
+pub(crate) mod file_tags;
 pub(crate) mod flood_wait;
+mod http;
+pub(crate) mod media_hls;
+mod media_reader;
+mod media_split_lifecycle;
+mod media_split_temp;
 pub(crate) mod multipart;
 mod multipart_surfaces;
 mod offline_resume;
 mod organization;
 mod profiles;
 pub(crate) mod remote_upload;
+pub(crate) mod split_remote;
+mod sync;
+mod transfer;
 pub(crate) mod upload_dedup;
 mod upload_order;
 mod video_preview;
+mod workspace;
 
 use crate::commands::{download_destination, TelegramState};
 use crate::crypto::{
@@ -255,16 +266,14 @@ async fn fixture_qr_sign_in(
     }))
 }
 
-// Run the real settings commands alongside a signed loopback receipt. The
-// integration profile is disposable and neither local server is enabled.
+// Run real local settings commands concurrently. The integration profile is
+// disposable and neither local server is enabled.
 #[cfg(desktop)]
 async fn persist_settings_concurrently(
     app: tauri::AppHandle,
-    root: PathBuf,
     data: PathBuf,
-    request: Value,
 ) -> Result<Value, String> {
-    use crate::commands::{api_settings, supporter, webdav_settings};
+    use crate::commands::{api_settings, webdav_settings};
     api_settings::cmd_update_api_settings(false, 8550, app.clone()).await?;
     webdav_settings::cmd_update_webdav_settings(false, 8551, false, None, app.clone()).await?;
     #[cfg(unix)]
@@ -277,14 +286,12 @@ async fn persist_settings_concurrently(
         }
     }
 
-    let writers = ["rest", "rest", "dav", "dav", "quota", "receipt"];
+    let writers = ["rest", "rest", "dav", "dav", "quota"];
     let ready = Arc::new(std::sync::Barrier::new(writers.len()));
     let mut tasks = tokio::task::JoinSet::new();
     for writer in writers {
         let ready = ready.clone();
         let app = app.clone();
-        let root = root.clone();
-        let request = request.clone();
         tasks.spawn_blocking(move || {
             ready.wait();
             tokio::runtime::Handle::current().block_on(async move {
@@ -302,15 +309,9 @@ async fn persist_settings_concurrently(
                             .set_limit(131072)?;
                         None
                     }
-                    "receipt" => {
-                        if supporter::fixture_local_receipt(&root, &request).await? != true {
-                            return Err("Fixture receipt was not delivered".to_string());
-                        }
-                        None
-                    }
                     _ => unreachable!(),
                 };
-                Ok((writer, hash))
+                Ok::<_, String>((writer, hash))
             })
         });
     }
@@ -533,7 +534,9 @@ async fn fixture_media(
             network: fixture.network.clone(),
         },
         Some(account),
-        move |start| fixture_download(source, start, query.fail_after, query.delay_ms, checkpoint),
+        move |start, _length, _trace| {
+            fixture_download(source, start, query.fail_after, query.delay_ms, checkpoint)
+        },
     )
 }
 
@@ -830,170 +833,6 @@ impl crate::file_inventory::Source<InventoryRow> for InventorySource {
     }
 }
 
-#[derive(Clone)]
-struct FileAssetSource {
-    info: crate::workspace::assets::AssetInfo,
-    body: PathBuf,
-    thumbnail: Option<PathBuf>,
-    downloads: Arc<AtomicU64>,
-    fail: bool,
-    delay: u64,
-}
-
-impl crate::workspace::assets::AssetSource for FileAssetSource {
-    fn info(&self) -> &crate::workspace::assets::AssetInfo {
-        &self.info
-    }
-    fn download<'a>(
-        &'a self,
-        target: &'a Path,
-        thumbnail: bool,
-        _request: &'a crate::workspace::assets::Request,
-        cancelled: Arc<dyn Fn() -> bool + Send + Sync>,
-    ) -> futures::future::BoxFuture<'a, Result<(), String>> {
-        Box::pin(async move {
-            use tokio::io::{AsyncReadExt, AsyncWriteExt};
-            self.downloads
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let input = if thumbnail {
-                self.thumbnail.as_ref().ok_or("Missing fixture thumbnail")?
-            } else {
-                &self.body
-            };
-            let mut input = tokio::fs::File::open(input).await.map_err(error)?;
-            let mut options = tokio::fs::OpenOptions::new();
-            options.create_new(true).write(true);
-            #[cfg(unix)]
-            {
-                options.mode(0o600);
-            }
-            let mut output = options.open(target).await.map_err(error)?;
-            let mut bytes = vec![0; 64 * 1024];
-            loop {
-                if cancelled() {
-                    return Err("CANCELLED".into());
-                }
-                let count = input.read(&mut bytes).await.map_err(error)?;
-                if count == 0 {
-                    break;
-                }
-                output.write_all(&bytes[..count]).await.map_err(error)?;
-                tokio::time::sleep(std::time::Duration::from_millis(self.delay)).await;
-            }
-            output.sync_all().await.map_err(error)?;
-            if self.fail {
-                return Err("NETWORK_UNAVAILABLE: Fixture transport failed at completion".into());
-            }
-            Ok(())
-        })
-    }
-}
-
-fn fixture_asset(
-    root: &Path,
-    account: &AccountGuard,
-    request: &Value,
-    downloads: Arc<AtomicU64>,
-) -> Result<
-    (
-        crate::workspace::store::WorkspaceFile,
-        Option<Box<dyn crate::workspace::assets::AssetSource>>,
-    ),
-    String,
-> {
-    use sha2::{Digest, Sha256};
-    let body = child(root, text(request, "source")?)?;
-    let bytes = std::fs::read(&body).map_err(error)?;
-    let thumbnail = request["thumbnailSource"]
-        .as_str()
-        .map(|path| child(root, path))
-        .transpose()?;
-    let thumbnail_size = thumbnail
-        .as_ref()
-        .map(|path| {
-            std::fs::metadata(path)
-                .map(|meta| meta.len())
-                .map_err(error)
-        })
-        .transpose()?;
-    let fallback = if request["mime"] == "image/heic" || request["mime"] == "image/heif" {
-        Some(crate::workspace::assets::ThumbnailInput::Heic(
-            heic_fixture_tools(root, request)?,
-        ))
-    } else if request["video"].as_bool().unwrap_or(false) {
-        Some(crate::workspace::assets::ThumbnailInput::Video {
-            executable: child(root, text(request, "ffmpeg")?)?,
-            format: "mov",
-            fixture: request["fixtureVideoClock"]
-                .as_bool()
-                .unwrap_or(false)
-                .then(|| crate::workspace::assets::VideoFixtureClock {
-                    ready: root.join(format!("video-{}.ready", uuid::Uuid::new_v4())),
-                    delay_ms: request["fixtureVideoReadyDelayMs"]
-                        .as_u64()
-                        .unwrap_or(0)
-                        .min(30_000),
-                }),
-        })
-    } else {
-        Some(crate::workspace::assets::ThumbnailInput::Image)
-    };
-    let size = bytes.len() as u64;
-    let info = crate::workspace::assets::AssetInfo {
-        owner: request["sourceOwner"].as_i64().unwrap_or(account.owner),
-        identity: request["sourceIdentity"]
-            .as_str()
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("file:{:x}", Sha256::digest(&bytes))),
-        size,
-        thumbnail_size,
-        fallback,
-    };
-    let id = request["id"].as_i64().unwrap_or(1);
-    let folder = request["folder"].as_i64();
-    let file = crate::workspace::store::WorkspaceFile {
-        key: crate::workspace::store::file_key(folder, id),
-        folder_name: "Fixture folder".into(),
-        tags: Vec::new(),
-        collection_ids: Vec::new(),
-        file: crate::models::FileMetadata {
-            is_multipart: false,
-            part_count: None,
-            document_id: None,
-            id,
-            folder_id: folder,
-            name: request["filename"]
-                .as_str()
-                .unwrap_or("Unindexed fixture file.png")
-                .into(),
-            size,
-            mime_type: Some(request["mime"].as_str().unwrap_or("image/png").into()),
-            file_ext: Some(request["extension"].as_str().unwrap_or("png").into()),
-            created_at: "2026-10-01T00:00:00Z".into(),
-            icon_type: "file".into(),
-            encryption_state: request["protection"].as_str().unwrap_or("plain").into(),
-            is_favorite: false,
-            is_pinned: false,
-        },
-    };
-    let source = FileAssetSource {
-        info,
-        body,
-        thumbnail,
-        downloads,
-        fail: request["fail"].as_bool().unwrap_or(false),
-        delay: request["delayMs"].as_u64().unwrap_or(0),
-    };
-    Ok((
-        file,
-        if request["noSource"] == true {
-            None
-        } else {
-            Some(Box::new(source))
-        },
-    ))
-}
-
 struct StoreSearchSource {
     folders: Vec<i64>,
     credential: Option<crate::crypto::state::UnlockSessionId>,
@@ -1112,6 +951,7 @@ impl crate::local_search::Source for InventorySearchSource {
                         file: crate::models::FileMetadata {
                             is_multipart: false,
                             part_count: None,
+                            split_media: None,
                             document_id: None,
                             id: i64::from(remote.id),
                             folder_id: Some(*id),
@@ -1161,6 +1001,43 @@ struct FixtureNotificationHost {
     language: crate::native_localization::NativeLanguageState,
     root: PathBuf,
     deliveries: std::sync::Mutex<Vec<Value>>,
+    trace_enabled: bool,
+    trace_sequence: std::sync::Mutex<u64>,
+    flush_sequence: AtomicU64,
+}
+
+thread_local! {
+    static NOTIFICATION_FLUSH_ID: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+impl FixtureNotificationHost {
+    fn trace(&self, event: &str, fields: Value) {
+        if !self.trace_enabled {
+            return;
+        }
+        let Ok(mut sequence) = self.trace_sequence.lock() else {
+            return;
+        };
+        *sequence += 1;
+        let record = json!({
+            "sequence": *sequence,
+            "processId": std::process::id(),
+            "flushId": NOTIFICATION_FLUSH_ID.with(std::cell::Cell::get),
+            "event": event,
+            "state": fields,
+        });
+        let Ok(mut bytes) = serde_json::to_vec(&record) else {
+            return;
+        };
+        bytes.push(b'\n');
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.root.join("notification-trace.jsonl"))
+        {
+            let _ = file.write_all(&bytes);
+        }
+    }
 }
 
 impl crate::desktop_notifications::NotificationHost for FixtureNotificationHost {
@@ -1204,12 +1081,20 @@ impl crate::desktop_notifications::NotificationHost for FixtureNotificationHost 
     fn deliver(&self, title: String, body: String) -> Result<(), String> {
         let mut delivered = self.deliveries.lock().map_err(error)?;
         delivered.push(json!({"title":title,"body":body}));
-        crate::desktop_preferences::persist_json_atomically(
+        self.trace("delivery_memory", json!({"count": delivered.len()}));
+        let persisted = crate::desktop_preferences::persist_json_atomically(
             &self.root.join("notification-deliveries.json"),
             &*delivered,
-        )
+        );
+        self.trace(
+            "delivery_persist",
+            json!({"count": delivered.len(), "persistResult": if persisted.is_ok() { "ok" } else { "error" },
+                "errorKind": persisted.as_ref().err().map(|_| "atomic_write")}),
+        );
+        persisted
     }
     fn before_receipt_write(&self, count: usize) {
+        self.trace("before_receipt_write", json!({"count": count}));
         if count != 1 || !self.root.join("notification-receipt-hold").exists() {
             return;
         }
@@ -1220,11 +1105,20 @@ impl crate::desktop_notifications::NotificationHost for FixtureNotificationHost 
         {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+        self.trace(
+            "receipt_gate_released",
+            json!({"count": count, "gateExpired": self.root.join("notification-receipt-hold").exists()}),
+        );
+    }
+    fn flush_observed(&self, stage: &str, count: usize) {
+        self.trace(stage, json!({"count": count}));
     }
     fn flush_complete(&self) {
+        self.trace("flush_complete", json!({}));
         let _ = std::fs::write(self.root.join("notification-flush-complete"), b"complete");
     }
     fn after_receipt_write(&self, count: usize) {
+        self.trace("after_receipt_write", json!({"count": count}));
         if count == 2 {
             let _ = std::fs::write(
                 self.root.join("notification-receipt-second-written"),
@@ -1232,7 +1126,20 @@ impl crate::desktop_notifications::NotificationHost for FixtureNotificationHost 
             );
         }
     }
-    fn pending_drained(&self) {
+    fn pending_drained(&self, ids: &[&str]) {
+        let flush_id = self
+            .flush_sequence
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        NOTIFICATION_FLUSH_ID.with(|current| current.set(flush_id));
+        self.trace("pending_drained", json!({"count": ids.len(), "ids": ids}));
+        if self.trace_enabled && ids == ["newer"] {
+            let _ = std::fs::write(
+                self.root.join("notification-second-drained"),
+                serde_json::to_vec(&json!({"flushId": flush_id, "count": ids.len(), "ids": ids}))
+                    .unwrap_or_default(),
+            );
+        }
         if !self.root.join("notification-drain-hold").exists() {
             return;
         }
@@ -1339,6 +1246,8 @@ struct TransferRetryDriver {
 struct Driver {
     sync_app: Option<tauri::App>,
     transfer_retry: Option<TransferRetryDriver>,
+    split_uploads: HashMap<String, media_split_lifecycle::Journey>,
+    split_upload_history: HashMap<String, Value>,
     video_upload: Option<FixtureVideoUploadJourney>,
     notifications: Option<FixtureNotifications>,
     proxy_update_task: Option<tokio::task::JoinHandle<Result<(), String>>>,
@@ -1438,147 +1347,6 @@ impl Driver {
         Ok(self.sync_app.as_ref().unwrap())
     }
 
-    async fn dispatch_sync_lifecycle(&mut self, request: Value) -> Result<Value, String> {
-        match text(&request, "command")? {
-            "sync_seed" => {
-                let owner = text(&request, "owner")?.to_string();
-                let scanner = request["scanner"].as_str().unwrap_or("full").to_string();
-                if !matches!(scanner.as_str(), "full" | "incremental") {
-                    return Err("Unknown fixture scanner".into());
-                }
-                let db = crate::db::init_db_at(&self.root)?;
-                let root = self.root.clone();
-                crate::db::with_connection(db.clone(), move |connection| {
-                    connection.execute(concat!(
-                        "INSERT OR REPLACE INTO sync_settings(key,value) VALUES",
-                        "('sync_enabled','true'),('sync_debounce_ms','250')"
-                    )).map_err(error)?;
-                    let mut scanner_setting = connection.prepare(
-                        "INSERT OR REPLACE INTO sync_settings(key,value) VALUES('sync_scanner',?)"
-                    ).map_err(error)?;
-                    scanner_setting.bind((1,scanner.as_str())).map_err(error)?;
-                    scanner_setting.next().map_err(error)?;
-                    for id in 1..=3 {
-                        let path = root.join(format!("mapping-{id}"));
-                        std::fs::create_dir_all(&path).map_err(error)?;
-                        let mut insert = connection.prepare(concat!(
-                            "INSERT OR IGNORE INTO sync_pairs(",
-                            "id,local_path,channel_id,folder_key,label,sync_direction,is_active,created_at)",
-                            " VALUES(?,?,?,?,?,'bidirectional',?,1)"
-                        )).map_err(error)?;
-                        insert.bind((1,id)).map_err(error)?;
-                        insert.bind((2,path.to_str().ok_or("Invalid fixture path")?)).map_err(error)?;
-                        insert.bind((3,100+id)).map_err(error)?;
-                        insert.bind((4,format!("folder-{id}").as_str())).map_err(error)?;
-                        insert.bind((5,format!("Mapping {id}").as_str())).map_err(error)?;
-                        insert.bind((6,i64::from(id != 3))).map_err(error)?;
-                        insert.next().map_err(error)?;
-                        let policy = StoredPairPolicy {
-                            account_owner:Some(owner.clone()),
-                            ..Default::default()
-                        };
-                        sync_config::write_pair_policy(connection,id,&policy)?;
-                    }
-                    let data = b"Keep the existing synced file across startup and reconnect.\n";
-                    std::fs::write(root.join("mapping-1/keep.txt"),data).map_err(error)?;
-                    let hash = format!("{:x}",Sha256::digest(data));
-                    let mut insert = connection.prepare(concat!(
-                        "INSERT OR REPLACE INTO sync_state(",
-                        "pair_id,relative_path,local_hash,remote_hash,file_size,",
-                        "local_mtime,remote_date,message_id,sync_status)",
-                        " VALUES(1,'keep.txt',?,?,?,1,1,42,'synced')"
-                    )).map_err(error)?;
-                    insert.bind((1,hash.as_str())).map_err(error)?;
-                    insert.bind((2,hash.as_str())).map_err(error)?;
-                    insert.bind((3,data.len() as i64)).map_err(error)?;
-                    insert.next().map_err(error)?;
-                    let remote = json!({"1":{"keep.txt":{
-                        "relativePath":"keep.txt","hash":hash,"fileSize":data.len(),
-                        "modifiedAt":1,"messageId":42
-                    }}});
-                    std::fs::write(
-                        root.join("sync-fixture-remote.json"),
-                        serde_json::to_vec(&remote).map_err(error)?
-                    ).map_err(error)?;
-                    Ok(())
-                }).await?;
-                Ok(json!(true))
-            }
-            "sync_start" => {
-                let app = self.sync_app()?;
-                if let Some(owner) = request["readyOwner"].as_i64() {
-                    app.state::<Arc<NativeSyncFixture>>().set_owner(Some(owner));
-                    let readiness = &app.state::<TelegramState>().sync_readiness;
-                    readiness.mark_ready(readiness.generation(), owner);
-                }
-                app.state::<SyncEngine>().start().await?;
-                let settings =
-                    sync_config::load_settings(app.state::<SyncEngine>().db.clone()).await?;
-                Ok(json!({"scanner":settings.scanner}))
-            }
-            "sync_status" => {
-                let app = self.sync_app()?;
-                app.state::<Arc<NativeSyncFixture>>()
-                    .snapshot(app.handle(), request["waitFor"].as_str())
-                    .await
-            }
-            "sync_telegram" => {
-                let app = self.sync_app()?;
-                let fixture = app.state::<Arc<NativeSyncFixture>>();
-                let readiness = &app.state::<TelegramState>().sync_readiness;
-                let owner = request["owner"].as_i64();
-                fixture.set_owner(owner);
-                let Some(owner) = owner else {
-                    return Ok(json!({"generation":readiness.invalidate()}));
-                };
-                let accepted = request["silent"] != true
-                    && readiness.mark_ready(readiness.generation(), owner);
-                Ok(json!({"accepted":accepted,"generation":readiness.generation()}))
-            }
-            "sync_ready_reply" => {
-                let app = self.sync_app()?;
-                let readiness = &app.state::<TelegramState>().sync_readiness;
-                let generation = request["generation"]
-                    .as_u64()
-                    .ok_or("Missing reply generation")?;
-                let owner = request["owner"].as_i64().ok_or("Missing reply owner")?;
-                Ok(json!({"accepted":readiness.mark_ready(generation,owner)}))
-            }
-            "sync_wake" => {
-                self.sync_app()?.emit("vault-unlocked", ()).map_err(error)?;
-                Ok(json!(true))
-            }
-            "sync_seed_cleanup" => {
-                let db = crate::db::init_db_at(&self.root)?;
-                sync_config::save_pending_cleanup(
-                    db,
-                    2,
-                    &[sync_config::PendingCleanup {
-                        relative_path: "replacement.txt".into(),
-                        old_message_id: 41,
-                        new_message_id: 42,
-                        new_document_identity: None,
-                        old_remote_hash: Some("preserve-the-existing-remote-version".into()),
-                    }],
-                )
-                .await?;
-                Ok(json!(true))
-            }
-            "sync_pending_cleanup" => {
-                let db = crate::db::init_db_at(&self.root)?;
-                serde_json::to_value(sync_config::load_pending_cleanup(db, 2).await?).map_err(error)
-            }
-            "sync_stop" => {
-                self.sync_app()?
-                    .state::<SyncEngine>()
-                    .shutdown_and_wait()
-                    .await?;
-                Ok(json!(true))
-            }
-            _ => Err("Unknown sync lifecycle fixture command".into()),
-        }
-    }
-
     fn transfer_retry(&mut self) -> Result<&mut TransferRetryDriver, String> {
         if self.transfer_retry.is_none() {
             let (store, jobs) = TransferStore::open(&self.root.join("transfers.db"))?;
@@ -1596,6 +1364,24 @@ impl Driver {
 
     async fn dispatch(&mut self, request: Value) -> Result<Value, String> {
         let command = text(&request, "command")?.to_owned();
+        if command == "split_upload_start" {
+            return on_heap(|| self.split_upload_start(request)).await;
+        }
+        if command == "split_upload_status" {
+            return on_heap(|| self.split_upload_status(request)).await;
+        }
+        if command == "split_upload_finish" {
+            return on_heap(|| self.split_upload_finish(request)).await;
+        }
+        if command == "split_upload_cancel" {
+            return on_heap(|| self.split_upload_cancel(request)).await;
+        }
+        if command == "split_lifecycle" {
+            return on_heap(|| self.split_lifecycle(request)).await;
+        }
+        if command == "media_split_temp_fixture" {
+            return on_heap(|| self.media_split_temp_fixture(request)).await;
+        }
         if command == "offline_export_pack_fixture" {
             return crate::file_export::fixture::pack(&self.root, &request);
         }
@@ -1635,6 +1421,556 @@ impl Driver {
         if command.starts_with("organization_") {
             return organization::dispatch(&self.root, &request).await;
         }
+        if command == "login_restore_probe" {
+            let app = self.sync_app()?.handle().clone();
+            let runtime = tokio::runtime::Handle::current();
+            let thread = std::thread::Builder::new()
+                .name("login-ipc-probe".into())
+                .stack_size(512 * 1024)
+                .spawn(move || {
+                    let _entered = runtime.enter();
+                    let task = tauri::async_runtime::spawn(async move {
+                        crate::commands::auth::cmd_check_connection(app.clone(), app.state()).await
+                    });
+                    runtime.block_on(task).map_err(error)?
+                })
+                .map_err(error)?;
+            return thread
+                .join()
+                .map_err(|_| "Login probe panicked".to_string())?
+                .map(|ready| json!(ready));
+        }
+        if command == "proxy_health_fixture" {
+            self.network.start_http_bridge()?;
+            let proxy = self.network.active_proxy().ok_or("Missing fixture proxy")?;
+            if !matches!(proxy.host.as_str(), "localhost" | "127.0.0.1" | "::1") {
+                return Err("Nonlocal proxy fixture".into());
+            }
+            let config = self.network.clone();
+            let app = self.sync_app()?.handle().clone();
+            app.manage(config);
+            let available = crate::commands::network::cmd_is_network_available(app.state()).await?;
+            let latency = crate::commands::network::cmd_check_latency(app.state()).await?;
+            return Ok(json!({"available":available,"latency":latency}));
+        }
+        if command == "split_remote_start" {
+            let app = self.sync_app()?.handle().clone();
+            if app
+                .try_state::<Arc<crate::bandwidth::BandwidthManager>>()
+                .is_none()
+            {
+                app.manage(self.bandwidth.clone());
+            }
+            if app
+                .try_state::<Arc<crate::vpn_optimizer::NetworkConfig>>()
+                .is_none()
+            {
+                app.manage(self.network.clone());
+            }
+            return split_remote::start(&self.root, &app, &request).await;
+        }
+        if command == "split_upload" {
+            let app = self.sync_app()?.handle().clone();
+            if request["productionEntry"] == true {
+                return split_remote::upload_entry(&self.root, &app, &request).await;
+            }
+            let account = AccountGuard::open(&self.root, Some("101"))?;
+            let source = child(&self.root, text(&request, "source")?)?;
+            let upload = crate::commands::fs::LocalUpload {
+                path: source.to_string_lossy().into(),
+                transfer_id: Some("synthetic-split-upload".into()),
+                sync_path: None,
+                options: crate::commands::fs::UploadOptions {
+                    folder_id: Some(9),
+                    dedup_mode: None,
+                    protection_mode: Some("standard".into()),
+                    prompt_token: None,
+                    protect_metadata: Some(false),
+                    video_upload_mode: Some("file".into()),
+                    video_filename_caption: request["filenameCaption"].as_bool(),
+                },
+            };
+            return crate::media_split::upload(&upload, &app, &account)
+                .await
+                .map(|id| json!(id));
+        }
+        if command == "split_remote_change_metadata" {
+            split_remote::change_metadata(&request)?;
+            let account = AccountGuard::open(&self.root, Some("101"))?;
+            let id = request["id"]
+                .as_i64()
+                .and_then(|id| i32::try_from(id).ok())
+                .ok_or("Missing message id")?;
+            crate::file_inventory::changed(&account, Some(9), &[id])?;
+            return Ok(json!(true));
+        }
+        if command == "split_remote_rename" {
+            let app = self.sync_app()?.handle().clone();
+            let account = AccountGuard::open(&self.root, Some("101"))?;
+            return crate::workspace::with_operation_account(
+                &account,
+                crate::commands::cmd_rename_file(
+                    request["id"]
+                        .as_i64()
+                        .and_then(|id| i32::try_from(id).ok())
+                        .ok_or("Missing message id")?,
+                    Some(9),
+                    text(&request, "name")?.into(),
+                    app.state(),
+                    Some(false),
+                    app.clone(),
+                    Some("101".into()),
+                ),
+            )
+            .await
+            .map(|done| json!(done));
+        }
+        if command == "split_remote_report" {
+            return split_remote::report();
+        }
+        if command == "split_remote_external_delete" {
+            let ids = request["ids"]
+                .as_array()
+                .ok_or("Missing synthetic message IDs")?
+                .iter()
+                .map(|value| {
+                    value
+                        .as_i64()
+                        .and_then(|id| i32::try_from(id).ok())
+                        .ok_or("Invalid synthetic message ID")
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            split_remote::delete(&ids).ok_or("Synthetic Telegram peer is unavailable")??;
+            let account = AccountGuard::open(&self.root, Some("101"))?;
+            crate::file_inventory::changed(&account, Some(9), &ids)?;
+            return Ok(json!(true));
+        }
+        if command == "start_media_hls_fixture" {
+            return on_heap(|| self.start_media_hls_fixture(request)).await;
+        }
+        if command == "start_media_identity_fixture" {
+            return on_heap(|| self.start_media_identity_fixture(request)).await;
+        }
+        if command == "start_media_direct_fixture" {
+            return on_heap(|| self.start_media_direct_fixture(request)).await;
+        }
+        if command == "external_player_split_fixture" {
+            let account = AccountGuard::open(&self.root, request["owner"].as_str())?;
+            let program = request["program"].as_str().unwrap_or("mpv");
+            if !["mpv", "vlc", "potplayermini64"].contains(&program) {
+                return Err("Unknown fixture player".into());
+            }
+            let player_name = if cfg!(windows) {
+                format!("{program}.exe")
+            } else {
+                program.to_string()
+            };
+            let executable = child(&self.root, &player_name)?;
+            let app = self.sync_app()?.handle().clone();
+            let position = request["positionSecs"].as_f64().unwrap_or(0.0);
+            let stream_mode = request["mode"].as_str().map(str::to_string);
+            let request_id = request["requestId"].as_str().map(str::to_string);
+            let part_count = request["partCount"].as_u64().unwrap_or(3).clamp(2, 64) as i32;
+            let first_message = request["messageStart"].as_i64().unwrap_or(70) as i32;
+            let messages: Vec<i32> = (first_message..first_message + part_count).collect();
+            let durations = if request["noDurations"] == true {
+                None
+            } else {
+                Some(vec![8.0; messages.len()])
+            };
+            let current_part = request["currentPart"].as_u64().map(|value| value as usize);
+            let part_position = request["partPositionSecs"].as_f64();
+            let _ = std::fs::remove_file(self.root.join("media-player-target"));
+            return crate::workspace::with_operation_account(&account, async {
+                crate::media_external::cmd_media_external_open(
+                    app,
+                    account.owner.to_string(),
+                    Some(9),
+                    messages,
+                    Some(executable.to_string_lossy().into_owned()),
+                    None,
+                    Some("online".into()),
+                    Some(position),
+                    request_id,
+                    stream_mode,
+                    durations,
+                    current_part,
+                    part_position,
+                )
+                .await
+                .map_err(|error| serde_json::to_string(&error).unwrap_or_default())
+                .map(|outcome| serde_json::to_value(outcome).unwrap_or(json!(true)))
+            })
+            .await;
+        }
+        if command == "external_player_split_begin_fixture" {
+            let id = text(&request, "id")?.to_string();
+            if self.vault_tasks.contains_key(&id) {
+                return Err("Duplicate external preparation".into());
+            }
+            let account = AccountGuard::open(&self.root, request["owner"].as_str())?;
+            let program = request["program"].as_str().unwrap_or("mpv");
+            if !["mpv", "vlc", "potplayermini64"].contains(&program) {
+                return Err("Unknown fixture player".into());
+            }
+            let player_name = if cfg!(windows) {
+                format!("{program}.exe")
+            } else {
+                program.to_string()
+            };
+            let executable = child(&self.root, &player_name)?;
+            let app = self.sync_app()?.handle().clone();
+            let position = request["positionSecs"].as_f64().unwrap_or(0.0);
+            let stream_mode = request["mode"].as_str().map(str::to_string);
+            let request_id = request["requestId"].as_str().map(str::to_string);
+            let part_count = request["partCount"].as_u64().unwrap_or(3).clamp(2, 64) as i32;
+            let first_message = request["messageStart"].as_i64().unwrap_or(70) as i32;
+            let messages: Vec<i32> = (first_message..first_message + part_count).collect();
+            let durations = if request["noDurations"] == true {
+                None
+            } else {
+                Some(vec![8.0; messages.len()])
+            };
+            let current_part = request["currentPart"].as_u64().map(|value| value as usize);
+            let part_position = request["partPositionSecs"].as_f64();
+            let _ = std::fs::remove_file(self.root.join("media-player-target"));
+            let job = async move {
+                crate::workspace::with_operation_account(&account, async {
+                    crate::media_external::cmd_media_external_open(
+                        app,
+                        account.owner.to_string(),
+                        Some(9),
+                        messages,
+                        Some(executable.to_string_lossy().into_owned()),
+                        None,
+                        Some("online".into()),
+                        Some(position),
+                        request_id,
+                        stream_mode,
+                        durations,
+                        current_part,
+                        part_position,
+                    )
+                    .await
+                    .map_err(|error| serde_json::to_string(&error).unwrap_or_default())
+                    .map(|outcome| serde_json::to_value(outcome).unwrap_or(json!(true)))
+                })
+                .await
+            };
+            self.vault_tasks.insert(id, tokio::spawn(job));
+            return Ok(json!(true));
+        }
+        if command == "external_player_task_finish" {
+            let task = self
+                .vault_tasks
+                .remove(text(&request, "id")?)
+                .ok_or("Unknown external preparation")?;
+            return task.await.map_err(error)?;
+        }
+        if command == "release_media_direct_fixture" {
+            return Ok(json!(crate::native_e2e::media_hls::release_direct_reads()));
+        }
+        if command == "replace_direct_document_fixture" {
+            crate::native_e2e::media_hls::replace_direct_documents()?;
+            return Ok(json!(true));
+        }
+        if command == "fail_direct_resolution_fixture" {
+            crate::native_e2e::media_hls::fail_direct_resolution(request["fail"] == true)?;
+            return Ok(json!(true));
+        }
+        if command == "expire_direct_resolution_fixture" {
+            let account = AccountGuard::open(&self.root, request["owner"].as_str())?;
+            crate::commands::video_metadata::expire_plain_sources(&account, Some(9));
+            return Ok(json!(true));
+        }
+        if command == "invalidate_direct_connection_fixture" {
+            self.sync_app()?
+                .state::<crate::TelegramState>()
+                .sync_readiness
+                .invalidate();
+            return Ok(json!(true));
+        }
+        if command == "media_virtual_report" {
+            return Ok(crate::media_virtual::cache_report());
+        }
+        if command == "media_virtual_clear_fixture" {
+            let account = AccountGuard::open(&self.root, request["owner"].as_str())?;
+            crate::media_virtual::clear_account(&account, request["fileKey"].as_str()).await?;
+            return Ok(json!(true));
+        }
+        if command == "media_virtual_timeout_fixture" {
+            crate::media_virtual::set_test_build_timeout_ms(request["ms"].as_u64());
+            return Ok(json!(true));
+        }
+        if command == "replace_media_identity_fixture" {
+            return self.replace_media_identity();
+        }
+        if command == "media_hls_close_fixture" {
+            crate::media_hls::close_wait(text(&request, "sessionId")?).await;
+            return Ok(json!(true));
+        }
+        if command == "media_hls_open_finish" {
+            let task = self
+                .vault_tasks
+                .remove(text(&request, "id")?)
+                .ok_or("Unknown pending HLS")?;
+            return task.await.map_err(error)?;
+        }
+        if command == "media_hls_clear_fixture" {
+            let account = AccountGuard::open(&self.root, request["owner"].as_str())?;
+            crate::media_hls::clear_account(&account, request["fileKey"].as_str()).await?;
+            return Ok(json!(true));
+        }
+        if command == "external_player_fixture" {
+            let account = AccountGuard::open(&self.root, request["owner"].as_str())?;
+            let program = request["program"].as_str().unwrap_or("mpv");
+            if !["mpv", "vlc", "potplayermini64"].contains(&program) {
+                return Err("Unknown fixture player".into());
+            }
+            let player_name = if cfg!(windows) {
+                format!("{program}.exe")
+            } else {
+                program.to_string()
+            };
+            let executable = child(&self.root, &player_name)?;
+            let app = self.sync_app()?.handle().clone();
+            let mode = request["mode"].as_str().map(str::to_string);
+            let position = request["positionSecs"].as_f64();
+            let request_id = request["requestId"].as_str().map(str::to_string);
+            let stream_mode = request["streamMode"].as_str().map(str::to_string);
+            if request["cancelBeforeOpen"].as_bool().unwrap_or(false) {
+                let cancel_id = request["cancelRequestId"]
+                    .as_str()
+                    .map(str::to_string)
+                    .or_else(|| request_id.clone())
+                    .ok_or("Missing cancellation fixture id")?;
+                let cancel_owner = request["cancelOwner"]
+                    .as_str()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| account.owner.to_string());
+                crate::workspace::with_operation_account(&account, async {
+                    crate::media_external::cmd_media_external_cancel(
+                        app.clone(),
+                        cancel_owner,
+                        cancel_id,
+                    )
+                    .map_err(|error| serde_json::to_string(&error).unwrap_or_default())
+                })
+                .await?;
+            }
+            let local_path = request["localPath"]
+                .as_str()
+                .map(|path| produced_fixture_path(&self.root, path))
+                .transpose()?
+                .map(|path| path.to_string_lossy().into_owned());
+            let hold = request["hold"].as_bool().unwrap_or(false);
+            let id = hold
+                .then(|| text(&request, "id").map(str::to_owned))
+                .transpose()?;
+            let started = if let Some(id) = &id {
+                if self.vault_tasks.contains_key(id) {
+                    return Err("Duplicate external preparation".into());
+                }
+                let started = child(&self.root, &format!("external-{id}.started"))?;
+                let release = child(&self.root, &format!("external-{id}.release"))?;
+                crate::media_external::test_hold_dispatch(started.clone(), release);
+                Some(started)
+            } else {
+                None
+            };
+            let job = async move {
+                crate::workspace::with_operation_account(&account, async {
+                    crate::media_external::cmd_media_external_open(
+                        app,
+                        account.owner.to_string(),
+                        Some(9),
+                        vec![70, 71],
+                        Some(executable.to_string_lossy().into()),
+                        local_path,
+                        mode,
+                        position,
+                        request_id,
+                        stream_mode,
+                        None,
+                        None,
+                        None,
+                    )
+                    .await
+                    .map_err(|error| serde_json::to_string(&error).unwrap_or_default())
+                })
+                .await
+                .map(|outcome| serde_json::to_value(outcome).unwrap_or(json!(true)))
+            };
+            if let (Some(id), Some(started)) = (id, started) {
+                self.vault_tasks.insert(id, tokio::spawn(job));
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+                while !started.is_file() {
+                    if tokio::time::Instant::now() >= deadline {
+                        return Err("External preparation did not start".into());
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                return Ok(json!(true));
+            }
+            return job.await;
+        }
+        if command == "external_player_cancel_fixture" {
+            let account = AccountGuard::open(&self.root, request["owner"].as_str())?;
+            let app = self.sync_app()?.handle().clone();
+            return crate::workspace::with_operation_account(&account, async {
+                crate::media_external::cmd_media_external_cancel(
+                    app,
+                    account.owner.to_string(),
+                    text(&request, "requestId")?.to_string(),
+                )
+                .map_err(|error| serde_json::to_string(&error).unwrap_or_default())
+                .map(|()| json!(true))
+            })
+            .await;
+        }
+        if command == "external_player_fixture_invalidate" {
+            let account = AccountGuard::open(&self.root, request["owner"].as_str())?;
+            crate::external_files::invalidate_account(&account.root, account.owner)?;
+            return Ok(json!(true));
+        }
+        if command == "split_remote_list" {
+            let app = self.sync_app()?.handle().clone();
+            let account = AccountGuard::open(&self.root, Some("101"))?;
+            return crate::workspace::with_operation_account(
+                &account,
+                crate::commands::cmd_get_files(
+                    Some(9),
+                    Some(uuid::Uuid::new_v4().to_string()),
+                    Some(true),
+                    Some("101".into()),
+                    app.clone(),
+                    app.state(),
+                    app.state(),
+                ),
+            )
+            .await
+            .and_then(|reply| serde_json::to_value(reply).map_err(error));
+        }
+        if command == "split_remote_merge" {
+            let app = self.sync_app()?.handle().clone();
+            let account = AccountGuard::open(&self.root, request["owner"].as_str())?;
+            return crate::workspace::with_operation_account(
+                &account,
+                crate::commands::cmd_merge_legacy_split_video(
+                    199,
+                    Some(9),
+                    app.state(),
+                    app.clone(),
+                    Some(account.owner.to_string()),
+                    None,
+                    request["remove"].as_bool(),
+                ),
+            )
+            .await
+            .map(|id| json!(id));
+        }
+        if command == "media_split_fixture" {
+            let source = child(&self.root, text(&request, "source")?)?;
+            let ffmpeg = std::path::PathBuf::from(text(&request, "ffmpeg")?);
+            let limit = request["limit"].as_u64().unwrap_or(1_900_000_000);
+            let account = AccountGuard::open(&self.root, Some("101"))?;
+            let (cancel, mut receiver) = tokio::sync::oneshot::channel();
+            let _cancel = if request["cancel"] == true {
+                let _ = cancel.send(());
+                None
+            } else {
+                Some(cancel)
+            };
+            let parts =
+                crate::media_split::prepare(&ffmpeg, &source, limit, &mut receiver, &account)
+                    .await?;
+            let mut paths = Vec::new();
+            for part in &parts.paths {
+                let destination = self
+                    .root
+                    .join(part.file_name().ok_or("Invalid split name")?);
+                std::fs::copy(part, &destination).map_err(error)?;
+                paths.push(destination);
+            }
+            return Ok(json!({"paths":paths}));
+        }
+        if command == "media_merge_fixture" {
+            let sources = request["sources"]
+                .as_array()
+                .ok_or("Missing sources")?
+                .iter()
+                .map(|value| child(&self.root, value.as_str().ok_or("Invalid source")?))
+                .collect::<Result<Vec<_>, String>>()?;
+            let target = child(&self.root, text(&request, "destination")?)?;
+            let ffmpeg = std::path::PathBuf::from(text(&request, "ffmpeg")?);
+            let account = AccountGuard::open(&self.root, Some("101"))?;
+            let (_sender, mut receiver) = tokio::sync::oneshot::channel();
+            crate::media_split::merge_parts_with_ffmpeg(
+                &ffmpeg,
+                &sources,
+                &target,
+                "mp4",
+                &mut receiver,
+                &account,
+            )
+            .await?;
+            return Ok(json!({"path":target}));
+        }
+        if command.starts_with("tag_values_") {
+            let app = self.sync_app()?.handle().clone();
+            return file_tags::dispatch(&self.root, &app, &request).await;
+        }
+        if matches!(command.as_str(), "tag_edit" | "tag_refresh") {
+            let app = self.sync_app()?.handle().clone();
+            let root = self.root.clone();
+            if app.try_state::<crate::file_tags::FixtureTags>().is_none() {
+                app.manage(crate::file_tags::FixtureTags { root: root.clone() });
+            }
+            let account = AccountGuard::open(&root, request["owner"].as_str())?;
+            if command == "tag_refresh" {
+                crate::file_tags::refresh(&app, &account, &[text(&request, "key")?.into()]).await?;
+                return Ok(json!(true));
+            }
+            let edit = serde_json::from_value(request["edit"].clone()).map_err(error)?;
+            return serde_json::to_value(crate::file_tags::edit(&app, &account, edit).await?)
+                .map_err(error);
+        }
+        if command == "settings_backup_restore" {
+            use crate::commands::settings_sync::{
+                cmd_download_settings_sync, NativeSettingsBackup,
+            };
+            use tauri_plugin_store::StoreExt;
+            let root = self.root.clone();
+            let source = child(&root, text(&request, "source")?)?;
+            let app = self.sync_app()?.handle().clone();
+            if let Some(transport) = app.try_state::<NativeSettingsBackup>() {
+                *transport.message.lock().map_err(error)? = source;
+            } else {
+                app.manage(NativeSettingsBackup {
+                    root: root.clone(),
+                    message: std::sync::Mutex::new(source),
+                });
+            }
+            let restored = cmd_download_settings_sync(
+                app.clone(),
+                app.state(),
+                text(&request, "passphrase")?.into(),
+            )
+            .await?;
+            let store = app.store(root.join("settings.json")).map_err(error)?;
+            let mut settings = store.get("settings").unwrap_or_else(|| json!({}));
+            let values = settings.as_object_mut().ok_or("Invalid stored settings")?;
+            values.extend(
+                restored
+                    .settings
+                    .as_object()
+                    .ok_or("Invalid restored settings")?
+                    .clone(),
+            );
+            store.set("settings", settings.clone());
+            store.save().map_err(error)?;
+            return Ok(settings);
+        }
         match command.as_str() {
             "fixture_settings_store" => {
                 use tauri_plugin_store::StoreExt;
@@ -1661,27 +1997,6 @@ impl Driver {
                     .unwrap_or(Value::Null)),
                     _ => Err("Unknown settings fixture operation".into()),
                 }
-            }
-            "crash_attempt" => {
-                use tauri_plugin_store::StoreExt;
-                let path = self.root.join("crash-preferences.json");
-                let app = self.sync_app()?.handle();
-                let store = app.store(&path).map_err(error)?;
-                if let Some(settings) = request.get("settings") {
-                    store.set("settings", settings.clone());
-                    store.save().map_err(error)?;
-                }
-                // An invalid event distinguishes a current grant from consent denial.
-                // Both outcomes terminate before any DNS or HTTP in all build configurations.
-                let probe = json!({"event":"fixture","appVersion":"1","source":"window","errorType":"Error","frames":[],"platform":"fixture","occurredAt":""});
-                crate::commands::crash_reporting::submit_crash_report(
-                    app,
-                    &path,
-                    serde_json::from_value(probe).map_err(error)?,
-                    request["grant"].as_str(),
-                )
-                .await?;
-                Ok(Value::Null)
             }
             "sync_seed"
             | "sync_start"
@@ -1833,14 +2148,10 @@ impl Driver {
             | "search_index_query"
             | "search_index_saved" => self.dispatch_search(request).await,
             "webdav_upload_fixture"
+            | "start_media_reader_fixture"
             | "start_media_fixture"
-            | "start_ad_server"
-            | "stop_ad_server"
-            | "sponsor_load_verified"
             | "start_stream_server"
             | "api_seed_catalog"
-            | "supporter_local_receipt"
-            | "supporter_verify"
             | "start_webdav"
             | "webdav_expire_root_index"
             | "release_retained_sessions"
@@ -1952,6 +2263,10 @@ impl Driver {
                     ),
                     root: self.root.clone(),
                     deliveries: std::sync::Mutex::new(delivered),
+                    trace_enabled: std::fs::read(self.root.join("notification-trace-enabled"))
+                        .is_ok_and(|bytes| bytes == b"true"),
+                    trace_sequence: std::sync::Mutex::new(0),
+                    flush_sequence: AtomicU64::new(0),
                 });
                 let coordinator =
                     crate::desktop_notifications::DesktopNotificationCoordinator::with_host(
@@ -2047,213 +2362,6 @@ impl Driver {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or(json!([]))),
             _ => Err("Unknown notifications E2E command".into()),
-        }
-    }
-
-    async fn dispatch_workspace(&mut self, request: Value) -> Result<Value, String> {
-        match text(&request, "command")? {
-            "workspace_suspend" => {
-                crate::workspace::suspend();
-                Ok(json!(true))
-            }
-            "workspace_resume" => {
-                crate::workspace::resume();
-                Ok(json!(true))
-            }
-            "workspace_seed_files" => {
-                let account = AccountGuard::open(&self.root, Some(text(&request, "owner")?))?;
-                let store = Store::open(&self.root, account.owner)?;
-                let files: Vec<crate::models::FileMetadata> = serde_json::from_value(request["files"].clone()).map_err(error)?;
-                for file in files { account.validate()?; store.remember_local_file(&file)?; }
-                if let Some(hidden) = request["hidden"].as_array() {
-                    for key in hidden {
-                        let key = key.as_str().ok_or("Invalid hidden key")?;
-                        store.put_record("removal", key, &json!({"key":key,"status":"pending"}))?;
-                    }
-                }
-                if let Some(tagged) = request["tagged"].as_str() { store.tag(&[tagged.into()], "page-tag", true)?; }
-                account.validate()?;
-                Ok(json!(true))
-            }
-            "workspace_page" => {
-                let page = crate::workspace::read_page_at(
-                    &self.root,
-                    text(&request, "owner")?,
-                    request["cursor"].as_str().map(str::to_string),
-                    request["limit"].as_u64().unwrap_or(256) as usize,
-                )?;
-                serde_json::to_value(page).map_err(error)
-            }
-            "workspace_marker" => {
-                let root = if let Some(name) = request["root"].as_str() { child(&self.root, name)? } else { self.root.clone() };
-                let store = Store::open(&root, request["owner"].as_i64().ok_or("Missing owner")?)?;
-                if request["create"].as_bool().unwrap_or(false) {
-                    store.db.execute("CREATE TEMP TABLE connection_marker(value TEXT); INSERT INTO connection_marker VALUES('lease')").map_err(error)?;
-                    Ok(json!(true))
-                } else {
-                    let mut query = store.db.prepare("SELECT value FROM connection_marker").map_err(error)?;
-                    query.next().map_err(error)?;
-                    Ok(json!(query.read::<String,_>(0).map_err(error)?))
-                }
-            }
-            "workspace_tx_start" => {
-                if self.store_task.is_some() { return Err("Transaction already running".into()); }
-                let root = self.root.clone();
-                let (ready_send, ready) = tokio::sync::oneshot::channel();
-                let (resume, continued) = std::sync::mpsc::channel();
-                let fail = request["fail"].as_bool().unwrap_or(false);
-                let metadata = request["metadata"].as_bool().unwrap_or(false);
-                self.store_continue = Some(resume);
-                self.store_task = Some(tokio::task::spawn_blocking(move || {
-                    let store = Store::open(&root, 101)?;
-                    store.transaction(|| {
-                        if metadata { store.put_record("favorite", "42:1", &true)?; }
-                        else { store.put_record("lease-test", "first", &1)?; }
-                        let _ = ready_send.send(());
-                        continued.recv().map_err(error)?;
-                        if fail { return Err("Transaction interrupted".into()); }
-                        store.put_record("lease-test", "second", &2)
-                    })
-                }));
-                ready.await.map_err(error)?;
-                Ok(json!(true))
-            }
-            "workspace_tx_read" => {
-                let store = Store::open(&self.root, 101)?;
-                Ok(json!([store.record::<u64>("lease-test", "first")?, store.record::<u64>("lease-test", "second")?]))
-            }
-            "workspace_tx_finish" => {
-                self.store_continue.take().ok_or("No transaction")?.send(()).map_err(error)?;
-                self.store_task.take().ok_or("No transaction")?.await.map_err(error)??;
-                Ok(json!(true))
-            }
-            "database_mode" => {
-                crate::db::with_connection(crate::db::init_db_at(&self.root)?, |connection| {
-                    let mut mode = connection.prepare("PRAGMA journal_mode").map_err(error)?;
-                    mode.next().map_err(error)?;
-                    let mut busy = connection.prepare("PRAGMA busy_timeout").map_err(error)?;
-                    busy.next().map_err(error)?;
-                    Ok(json!({"journal":mode.read::<String,_>(0).map_err(error)?, "busyMs":busy.read::<i64,_>(0).map_err(error)?}))
-                }).await
-            }
-            "database" => {
-                let db = crate::db::init_db_at(&self.root)?;
-                crate::db::with_connection(db, |connection| {
-                    let mut query = connection
-                        .prepare("SELECT MAX(version) FROM app_schema_migrations")
-                        .map_err(error)?;
-                    query.next().map_err(error)?;
-                    Ok(json!({"version": query.read::<i64,_>(0).map_err(error)?}))
-                })
-                .await
-            }
-            "account_validation_status" => {
-                let counts = crate::workspace::test_account_validation_counts();
-                Ok(json!({"fallbackReads":counts.0,"validations":counts.1}))
-            },
-            "qr_sign_in" | "password_challenge_start" => {
-                let session = crate::workspace::open_session(&self.root).map_err(error)?;
-                crate::workspace::register_session(&self.root, &session)?;
-                // The fixture never starts a network runner.
-                let pool = grammers_mtsender::SenderPool::new(session.clone(), 1);
-                let app = self.sync_app()?;
-                let state = app.state::<TelegramState>();
-                *state.client.lock().await = Some(grammers_client::Client::new(&pool));
-                *state.session.lock().await = Some(session.clone());
-                let (attempt, _) = crate::commands::auth::replace_auth_attempt(&state).await;
-                if request["command"] == "qr_sign_in" {
-                    // Close the unused runner. Optional updates.getState fails
-                    // immediately as on a disconnect, without network traffic.
-                    drop(pool);
-                    return fixture_qr_sign_in(app, &session, attempt, text(&request, "outcome")?).await;
-                }
-                *state.password_token.lock().await = Some(crate::commands::auth::PasswordChallenge::new(
-                    state.sync_readiness.generation(), attempt, fixture_password_challenge("first"),
-                ));
-                Ok(Value::Null)
-            }
-            "password_challenge_submit" => {
-                let outcome = text(&request, "outcome")?;
-                let app = self.sync_app()?;
-                let state = app.state::<TelegramState>();
-                let result = crate::commands::auth::submit_two_step_password(
-                    None,
-                    &state,
-                    async |_, token| {
-                        if outcome == "accept_renewed" && token.hint() == Some("renewed") {
-                            Ok(grammers_client::types::User::from_raw(
-                                grammers_tl_types::types::UserEmpty { id: 101 }.into(),
-                            ))
-                        } else {
-                            Err(grammers_client::SignInError::InvalidPassword)
-                        }
-                    },
-                    async |_| {
-                        if outcome == "cancel_during_renewal" {
-                            crate::commands::cmd_auth_cancel_code(app.state()).await?;
-                        }
-                        Ok(fixture_password_challenge("renewed"))
-                    },
-                )
-                .await?;
-                serde_json::to_value(result).map_err(error)
-            }
-            "seed_account" => {
-                let owner = request["owner"]
-                    .as_i64()
-                    .filter(|value| *value > 0)
-                    .ok_or("Invalid fixture owner")?;
-                let root=if let Some(root)=request["root"].as_str() {child(&self.root,root)?} else {self.profile_root(&request)?};
-                if let Ok(previous) = crate::workspace::current_owner(&root) {
-                    if previous != owner { crate::external_files::invalidate_account(&root, previous)?; }
-                }
-                let path = root.join("telegram.session");
-                let staged = root.join(format!(".fixture-session-{}.sqlite", uuid::Uuid::new_v4()));
-                let prepared = (|| {
-                    // Populate a new synthetic login privately; owner guards
-                    // can keep reading the previous account until replacement.
-                    let session = SqliteSession::open(&staged).map_err(error)?;
-                    session.cache_peer(&PeerInfo::User {id:owner,auth:None,bot:Some(false),is_self:Some(true)});
-                    drop(session);
-                    crate::workspace::with_fixture_session_file_replacement(|| {
-                        crate::desktop_preferences::atomic_replace(&staged,&path)
-                    }).map_err(error)?;
-                    // Fence any registered old session before reporting the new owner.
-                    let session=crate::workspace::open_session(&root).map_err(error)?;
-                    crate::workspace::register_session(&root,&session)?;
-                    Ok::<(),String>(())
-                })();
-                if prepared.is_err() {let _ = std::fs::remove_file(&staged);}
-                prepared?;
-                Ok(json!({"owner": crate::workspace::current_owner(&root)?}))
-            }
-            "capture_account" => {
-                self.guard = Some(AccountGuard::open(&self.root, request["owner"].as_str())?);
-                Ok(json!({"owner": self.guard.as_ref().unwrap().owner}))
-            }
-            "validate_account" => {
-                self.guard
-                    .as_ref()
-                    .ok_or("No captured account")?
-                    .validate()?;
-                Ok(json!(true))
-            }
-            "save_collection" => {
-                let account = AccountGuard::open(&self.root, Some(text(&request, "owner")?))?;
-                let store = Store::open(&self.root, account.owner)?;
-                store.save_collection(
-                    &serde_json::from_value(request["collection"].clone()).map_err(error)?,
-                )?;
-                account.validate()?;
-                serde_json::to_value(store.snapshot()?).map_err(error)
-            }
-            "workspace" => {
-                let account = AccountGuard::open(&self.root, Some(text(&request, "owner")?))?;
-                let snapshot = Store::open(&self.root, account.owner)?.snapshot()?;
-                account.validate()?;
-                serde_json::to_value(snapshot).map_err(error)
-            }
-            _ => Err("Unknown workspace E2E command".into()),
         }
     }
 
@@ -2617,7 +2725,14 @@ impl Driver {
                 if !address.ip().is_loopback() {
                     return Err("Proxy fixture targets must be loopback addresses".into());
                 }
-                let proxy = text(&request, "proxy")?.to_string();
+                let proxy = if request["system"].as_bool().unwrap_or(false) {
+                    self.network.start_http_bridge()?;
+                    self.network
+                        .effective_proxy_url()
+                        .ok_or("No system proxy route")?
+                } else {
+                    text(&request, "proxy")?.to_string()
+                };
                 let parsed =
                     reqwest::Url::parse(&proxy).map_err(|_| "Invalid proxy fixture URL")?;
                 let local_proxy = parsed.host_str().is_some_and(|host| {
@@ -3287,698 +3402,6 @@ impl Driver {
         }
     }
 
-    async fn dispatch_assets(&mut self, request: Value) -> Result<Value, String> {
-        match text(&request, "command")? {
-            "heic_pin_gate" => {
-                crate::workspace::assets::test_heic_pin_gate(
-                    self.root.join("heic-pin.checked"),
-                    self.root.join("heic-pin.release"),
-                );
-                Ok(json!(true))
-            }
-            "heic_pin_start" => {
-                let account = AccountGuard::open(&self.root, Some(text(&request, "owner")?))?;
-                let root = self.root.clone();
-                let key = crate::workspace::store::file_key(None, 1);
-                self.vault_tasks.insert(
-                    "heic-pin".into(),
-                    tokio::spawn(async move {
-                        let result = crate::workspace::assets::set_pinned_at(
-                            root.join("asset-cache"),
-                            account,
-                            key,
-                            false,
-                        )
-                        .await?;
-                        std::fs::write(root.join("heic-pin.done"), b"done").map_err(error)?;
-                        Ok(json!(result))
-                    }),
-                );
-                Ok(json!(true))
-            }
-            "heic_expected_pixels" => {
-                let rendered =
-                    image::open(produced_fixture_path(&self.root, text(&request, "path")?)?)
-                        .map_err(error)?
-                        .to_rgb8();
-                let reference = image::open(produced_fixture_path(
-                    &self.root,
-                    text(&request, "reference")?,
-                )?)
-                .map_err(error)?;
-                let expected = match request["transform"].as_str() {
-                    Some("rotation") => reference.rotate270(),
-                    Some("mirror") => reference.flipv(),
-                    _ => reference,
-                }
-                .to_rgb8();
-                if rendered.dimensions() != expected.dimensions() {
-                    return Err("Orientation dimensions differ".into());
-                }
-                let total: u64 = rendered
-                    .as_raw()
-                    .iter()
-                    .zip(expected.as_raw())
-                    .map(|(a, b)| u64::from(a.abs_diff(*b)))
-                    .sum();
-                Ok(
-                    json!({"dimensions":rendered.dimensions(), "meanAbsoluteChannelError":total as f64 / rendered.as_raw().len() as f64}),
-                )
-            }
-            "asset_display_local" => {
-                let account = AccountGuard::open(&self.root, Some(text(&request, "owner")?))?;
-                let key = crate::workspace::store::file_key(
-                    request["folder"].as_i64(),
-                    request["id"].as_i64().unwrap_or(1),
-                );
-                Ok(json!(
-                    crate::workspace::assets::display_rendition_at(
-                        self.root.join("asset-cache"),
-                        account,
-                        key,
-                        produced_fixture_path(&self.root, text(&request, "path")?)?,
-                        heic_fixture_tools(&self.root, &request)?,
-                        None
-                    )
-                    .await?
-                ))
-            }
-            "heic_status" => Ok(
-                json!({"decodes":crate::heic::reports(), "processes":crate::process_budget::observations(),"decoderEntered":self.root.join("heic-pid").is_file()}),
-            ),
-            "asset_read" | "asset_display_read" | "asset_start" | "workspace_asset_read" => {
-                let account = AccountGuard::open(&self.root, Some(text(&request, "owner")?))?;
-                let cache = self.root.join("asset-cache");
-                let root = self.root.clone();
-                let downloads = self.asset_downloads.clone();
-                let key = crate::workspace::store::file_key(
-                    request["folder"].as_i64(),
-                    request["id"].as_i64().unwrap_or(1),
-                );
-                let thumbnail = request["thumbnail"].as_bool().unwrap_or(false);
-                let request_id = request["requestId"].as_str().map(str::to_string);
-                if request["command"] == "asset_start" {
-                    if self.asset_task.is_some() {
-                        return Err("Asset already running".into());
-                    }
-                    let (started, wait) = tokio::sync::oneshot::channel();
-                    let scope = account.clone();
-                    let display = request["display"].as_bool().unwrap_or(false);
-                    let display_tools = if display {
-                        heic_fixture_tools(&root, &request)?
-                    } else {
-                        crate::heic::Tools::default()
-                    };
-                    let display_scope = (
-                        cache.clone(),
-                        account.clone(),
-                        key.clone(),
-                        request_id.clone(),
-                    );
-                    self.asset_task = Some(tokio::spawn(async move {
-                        let original = crate::workspace::assets::asset_at(
-                            cache,
-                            account,
-                            key,
-                            thumbnail,
-                            request_id,
-                            move || async move {
-                                let _ = started.send(());
-                                tokio::time::sleep(std::time::Duration::from_millis(
-                                    request["lookupDelayMs"].as_u64().unwrap_or(0),
-                                ))
-                                .await;
-                                fixture_asset(&root, &scope, &request, downloads)
-                            },
-                        )
-                        .await?;
-                        if display {
-                            crate::workspace::assets::display_rendition_at(
-                                display_scope.0,
-                                display_scope.1,
-                                display_scope.2,
-                                original.into(),
-                                display_tools,
-                                display_scope.3,
-                            )
-                            .await
-                        } else {
-                            Ok(original)
-                        }
-                    }));
-                    wait.await.map_err(error)?;
-                    Ok(json!(true))
-                } else {
-                    let scope = account.clone();
-                    let display = request["command"] == "asset_display_read";
-                    let display_scope = (cache.clone(), account.clone(), key.clone());
-                    let display_tools = if display {
-                        heic_fixture_tools(&root, &request)?
-                    } else {
-                        crate::heic::Tools::default()
-                    };
-                    let path = crate::workspace::assets::asset_at(
-                        cache,
-                        account,
-                        key,
-                        thumbnail,
-                        request_id,
-                        move || async move {
-                            let lookup = if request["command"] == "workspace_asset_read" {
-                                Some(
-                                    crate::workspace::assets::lookup_file_at(
-                                        &scope,
-                                        &crate::workspace::store::file_key(
-                                            request["folder"].as_i64(),
-                                            request["id"].as_i64().unwrap_or(1),
-                                        ),
-                                    )
-                                    .await?,
-                                )
-                            } else {
-                                None
-                            };
-                            let (file, source) = fixture_asset(&root, &scope, &request, downloads)?;
-                            match lookup {
-                                Some(crate::workspace::assets::AssetLookup::Indexed(file)) => {
-                                    if file.file.encryption_state != "plain" {
-                                        return Err("ENCRYPTED_PREVIEW_UNAVAILABLE".into());
-                                    }
-                                    Ok((*file, source))
-                                }
-                                _ => Ok((file, source)),
-                            }
-                        },
-                    )
-                    .await?;
-                    let path = if display {
-                        crate::workspace::assets::display_rendition_at(
-                            display_scope.0,
-                            display_scope.1,
-                            display_scope.2,
-                            path.into(),
-                            display_tools,
-                            None,
-                        )
-                        .await?
-                    } else {
-                        path
-                    };
-                    Ok(
-                        json!({"path":path,"downloads":self.asset_downloads.load(std::sync::atomic::Ordering::SeqCst)}),
-                    )
-                }
-            }
-            "native_preview_prepare" => {
-                crate::workspace::device_cache::set_limit_bytes(
-                    request["limit"].as_u64().ok_or("Missing limit")?,
-                );
-                match crate::workspace::device_cache::prepare(
-                    &self.root,
-                    &self.root.join("asset-cache"),
-                    101,
-                    text(&request, "filename")?,
-                    request["size"].as_u64().ok_or("Missing size")?,
-                )? {
-                    crate::workspace::device_cache::Prepared::Cached(path) => {
-                        Ok(json!({"cached":path}))
-                    }
-                    crate::workspace::device_cache::Prepared::Download(lease) => {
-                        let path = lease.partial.clone();
-                        self.native_preview = Some(lease);
-                        Ok(json!({"partial":path}))
-                    }
-                }
-            }
-            "native_preview_finish" => {
-                let lease = self.native_preview.take().ok_or("No native preview")?;
-                Ok(json!(lease.finish()?))
-            }
-            "native_preview_clear" => Ok(json!(crate::workspace::device_cache::clear(
-                &self.root,
-                &self.root.join("asset-cache")
-            )?)),
-            "asset_pin" => {
-                let account = AccountGuard::open(&self.root, Some(text(&request, "owner")?))?;
-                Ok(json!(
-                    crate::workspace::assets::set_pinned_at(
-                        self.root.join("asset-cache"),
-                        account,
-                        crate::workspace::store::file_key(
-                            request["folder"].as_i64(),
-                            request["id"].as_i64().unwrap_or(1)
-                        ),
-                        request["pinned"].as_bool().unwrap_or(true)
-                    )
-                    .await?
-                ))
-            }
-            "asset_cached" => {
-                let account = AccountGuard::open(&self.root, Some(text(&request, "owner")?))?;
-                Ok(json!(crate::workspace::assets::cached_preview_at(
-                    &self.root.join("asset-cache"),
-                    &account,
-                    &crate::workspace::store::file_key(
-                        request["folder"].as_i64(),
-                        request["id"].as_i64().unwrap_or(1)
-                    )
-                )?))
-            }
-            "asset_delete" => {
-                let account = AccountGuard::open(&self.root, Some(text(&request, "owner")?))?;
-                crate::workspace::assets::delete_cached_at(
-                    self.root.join("asset-cache"),
-                    account,
-                    crate::workspace::store::file_key(
-                        request["folder"].as_i64(),
-                        request["id"].as_i64().unwrap_or(1),
-                    ),
-                    request["thumbnail"].as_bool().unwrap_or(false),
-                )
-                .await?;
-                Ok(json!(true))
-            }
-            "api_thumbnail_seed" => {
-                let account = AccountGuard::open(&self.root, Some(text(&request, "owner")?))?;
-                let (file, source) =
-                    fixture_asset(&self.root, &account, &request, self.asset_downloads.clone())?;
-                crate::workspace::assets::seed_thumbnail_fixture(
-                    &account,
-                    file,
-                    source.ok_or("No source")?,
-                );
-                Ok(json!(true))
-            }
-            "asset_clear_all" => {
-                let account = AccountGuard::open(&self.root, Some(text(&request, "owner")?))?;
-                let cache = self.root.join("asset-cache");
-                crate::workspace::assets::clear_at(&self.root, &cache, account.owner, "previews")
-                    .await?;
-                crate::workspace::storage::clear_legacy_previews(&cache)?;
-                crate::workspace::device_cache::clear(&self.root, &cache)?;
-                account.validate()?;
-                Ok(json!(true))
-            }
-            "asset_status" => serde_json::to_value(
-                crate::commands::preview::preview_cache_status(
-                    &self.root.join("asset-cache/previews"),
-                )
-                .await?,
-            )
-            .map_err(error),
-            "legacy_external_status" => {
-                let account = AccountGuard::open(&self.root, None)?;
-                let values = Store::open(&account.root, account.owner)?
-                    .records::<Value>("external-cache-migration-v1")?;
-                Ok(json!({"migrated": values.len()}))
-            }
-            "legacy_external_resolve_start" => {
-                let account = AccountGuard::open(&self.root, None)?;
-                let id = text(&request, "task")?.to_string();
-                let cache = self.root.join("asset-cache");
-                let started = self.root.join(format!("file-{id}.started"));
-                crate::external_files::test_hold(
-                    started.clone(),
-                    self.root.join(format!("file-{id}.release")),
-                );
-                self.vault_tasks.insert(
-                    id,
-                    tokio::spawn(async move {
-                        crate::workspace::assets::legacy_asset_at(
-                            cache,
-                            account,
-                            "saved:1".into(),
-                            false,
-                            || async {
-                                Err("NETWORK_UNAVAILABLE: Telegram fixture is offline".into())
-                            },
-                        )
-                        .await
-                        .map(|path| json!(path))
-                    }),
-                );
-                let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-                while !started.is_file() {
-                    if tokio::time::Instant::now() >= deadline {
-                        return Err("Legacy hash did not start".into());
-                    }
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-                Ok(json!(true))
-            }
-            "legacy_external_clear_start" => {
-                let account = AccountGuard::open(&self.root, None)?;
-                let id = text(&request, "task")?.to_string();
-                let root = self.root.clone();
-                let started = root.join("legacy-clear.started");
-                let signal = started.clone();
-                self.vault_tasks.insert(
-                    id,
-                    tokio::spawn(async move {
-                        std::fs::write(signal, b"ready").map_err(error)?;
-                        let cache = root.join("asset-cache");
-                        crate::workspace::assets::clear_at(
-                            &root,
-                            &cache,
-                            account.owner,
-                            "previews",
-                        )
-                        .await?;
-                        crate::workspace::storage::clear_legacy_previews(&cache)?;
-                        std::fs::write(root.join("legacy-clear.done"), b"done").map_err(error)?;
-                        Ok(json!(true))
-                    }),
-                );
-                let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-                while !started.is_file() {
-                    if tokio::time::Instant::now() >= deadline {
-                        return Err("Legacy clear did not start".into());
-                    }
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-                Ok(json!(true))
-            }
-            "legacy_external_resolve" => {
-                let account = AccountGuard::open(&self.root, None)?;
-                let key =
-                    crate::workspace::store::file_key(None, request["id"].as_i64().unwrap_or(1));
-                crate::workspace::assets::legacy_asset_at(
-                    self.root.join("asset-cache"),
-                    account,
-                    key,
-                    request["thumbnail"].as_bool().unwrap_or(false),
-                    || async { Err("NETWORK_UNAVAILABLE: Telegram fixture is offline".into()) },
-                )
-                .await
-                .map(|path| json!(path))
-            }
-            "legacy_external_seed" => {
-                use sha2::{Digest, Sha256};
-                let account = AccountGuard::open(&self.root, Some(text(&request, "owner")?))?;
-                let source = child(&self.root, text(&request, "source")?)?;
-                let size = std::fs::metadata(&source).map_err(error)?.len();
-                let id = request["id"].as_i64().unwrap_or(1);
-                let file = crate::workspace::store::WorkspaceFile {
-                    key: crate::workspace::store::file_key(None, id),
-                    folder_name: "Historical fixture".into(),
-                    tags: Vec::new(),
-                    collection_ids: Vec::new(),
-                    file: crate::models::FileMetadata {
-                        is_multipart: false,
-                        part_count: None,
-                        document_id: None,
-                        id,
-                        folder_id: None,
-                        name: request["filename"].as_str().unwrap_or("fixture.png").into(),
-                        size,
-                        mime_type: Some(request["mime"].as_str().unwrap_or("image/png").into()),
-                        file_ext: Some(request["extension"].as_str().unwrap_or("png").into()),
-                        created_at: "2026-10-01T00:00:00Z".into(),
-                        icon_type: "file".into(),
-                        encryption_state: request["protection"].as_str().unwrap_or("plain").into(),
-                        is_favorite: false,
-                        is_pinned: false,
-                    },
-                };
-                let store = Store::open(&account.root, account.owner)?;
-                store.remember_local_file(&file.file)?;
-                store.put_record(
-                    "opened",
-                    &file.key,
-                    &json!({"folder_id":null,"message_id":id,"last_opened_at":100,"open_count":1}),
-                )?;
-                if request["removeMetadata"] == true {
-                    store.complete_scan(None, "missing-current-inventory")?;
-                }
-                if request["updateOnly"] == true {
-                    return Ok(json!(true));
-                }
-                let category = request["category"].as_str().unwrap_or("previews");
-                let pack_id = uuid::Uuid::new_v4().to_string();
-                let directory = if category == "flat-preview" {
-                    self.root.join("asset-cache/previews")
-                } else if category == "flat-thumbnail" {
-                    self.root.join("thumbnails")
-                } else if category == "offline" {
-                    let pack = json!({"id": pack_id, "ownerId": account.owner.to_string(), "status":"ready",
-                        "files":[{"file":file,"status":"ready","downloadedBytes":size}], "expiresAt":null});
-                    store.put_record("offline-pack", &pack_id, &pack)?;
-                    self.root
-                        .join("workspace")
-                        .join(account.owner.to_string())
-                        .join("offline")
-                        .join(&pack_id)
-                } else {
-                    if !["previews", "thumbnails"].contains(&category) {
-                        return Err("Invalid fixture category".into());
-                    }
-                    self.root
-                        .join("asset-cache/previews/workspace")
-                        .join(account.owner.to_string())
-                        .join(category)
-                };
-                std::fs::create_dir_all(&directory).map_err(error)?;
-                let mut key = file.key.clone();
-                if request["current"] == true {
-                    let identity = "recorded-current-fixture";
-                    store.put_record("asset-identity-v1", &key, &identity)?;
-                    key = format!("raster-v2:{key}:{identity}:{}", category == "thumbnails");
-                }
-                let name = if category == "flat-preview" {
-                    format!("{}_home_{id}.png", account.owner)
-                } else if category == "flat-thumbnail" {
-                    format!("{}_home_{id}.thumb.jpg", account.owner)
-                } else if category == "thumbnails" {
-                    format!("{:x}.jpg", Sha256::digest(key.as_bytes()))
-                } else {
-                    let mut named = file.clone();
-                    named.key = key;
-                    crate::workspace::assets::file_name(&named)
-                };
-                let target = directory.join(name);
-                std::fs::hard_link(source, &target).map_err(error)?;
-                let canonical = target.canonicalize().map_err(error)?;
-                let relative = canonical
-                    .strip_prefix(self.root.canonicalize().map_err(error)?)
-                    .map_err(error)?;
-                Ok(json!({"path":relative.to_string_lossy(),"pack":pack_id}))
-            }
-            "asset_offline_seed" => {
-                let account = AccountGuard::open(&self.root, Some(text(&request, "owner")?))?;
-                let (file, _) =
-                    fixture_asset(&self.root, &account, &request, self.asset_downloads.clone())?;
-                let store = Store::open(&account.root, account.owner)?;
-                store.remember_local_file(&file.file)?;
-                store.put_record("opened",&file.key,&json!({"folder_id":file.file.folder_id,"message_id":file.file.id,"last_opened_at":100,"open_count":1}))?;
-                Ok(json!(true))
-            }
-            "asset_offline_read" => {
-                let account = AccountGuard::open(&self.root, Some(text(&request, "owner")?))?;
-                serde_json::to_value(
-                    crate::commands::preview::read_offline_files(
-                        &account,
-                        &self.root.join("asset-cache/previews"),
-                        Some(250),
-                    )
-                    .await?,
-                )
-                .map_err(error)
-            }
-            "asset_metadata_finished" => Ok(json!(crate::workspace::assets::metadata_finished())),
-            "asset_metadata_started" => Ok(json!(crate::workspace::assets::metadata_started())),
-            "asset_core_busy" => Ok(json!(crate::workspace::assets::core_busy())),
-            "legacy_pin_start" => {
-                let started = self.root.join("legacy-pin-started");
-                let release = self.root.join("legacy-pin-release");
-                crate::commands::preview::install_pin_gate(started.clone(), release);
-                let cache = self.root.join("asset-cache/previews");
-                self.legacy_pin_task = Some(tokio::task::spawn_blocking(move || {
-                    crate::commands::preview::set_preview_pinned(&cache, "101_home_9", true)
-                }));
-                let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-                while !started.is_file() {
-                    if tokio::time::Instant::now() >= deadline {
-                        return Err("Pin did not start".into());
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-                }
-                Ok(json!(true))
-            }
-            "legacy_pin_finish" => {
-                self.legacy_pin_task
-                    .take()
-                    .ok_or("No pin task")?
-                    .await
-                    .map_err(error)??;
-                Ok(json!(true))
-            }
-            "reader_copy_start" => {
-                if !self.reader_tasks.is_empty() {
-                    return Err("Reader copies already started".into());
-                }
-                let copies = request["copies"].as_u64().unwrap_or(1);
-                if !(1..=4).contains(&copies) {
-                    return Err("Invalid copy count".into());
-                }
-                let source = child(&self.root, text(&request, "source")?)?;
-                let expected = std::fs::metadata(&source).map_err(error)?.len();
-                let destinations = (0..copies)
-                    .map(|index| {
-                        child(
-                            &self.root,
-                            &format!("{}-{index}", text(&request, "destination")?),
-                        )
-                    })
-                    .collect::<Result<Vec<_>, String>>()?;
-                let account = AccountGuard::open(&self.root, None)?;
-                let holds = (0..copies)
-                    .map(|_| {
-                        crate::bandwidth::BandwidthReservation::upload(
-                            self.bandwidth.clone(),
-                            expected,
-                        )
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                for (destination, mut hold) in destinations.into_iter().zip(holds) {
-                    let account = account.clone();
-                    let source = source.clone();
-                    let network = self.network.clone();
-                    self.reader_tasks.push(tokio::spawn(async move {
-                        let partial =
-                            destination.with_extension(format!("{}.part", uuid::Uuid::new_v4()));
-                        let _partial = ReaderPartial(partial.clone());
-                        let input = tokio::fs::File::open(source).await.map_err(error)?;
-                        let mut reader = crate::traffic::Reader::new(
-                            input,
-                            crate::traffic::Traffic {
-                                network,
-                                account: account.clone(),
-                                direction: crate::traffic::Direction::Upload,
-                            },
-                        );
-                        let mut options = std::fs::OpenOptions::new();
-                        options.write(true).create_new(true);
-                        #[cfg(unix)]
-                        {
-                            use std::os::unix::fs::OpenOptionsExt;
-                            options.mode(0o600);
-                        }
-                        let mut output =
-                            tokio::fs::File::from_std(options.open(&partial).map_err(error)?);
-                        let bytes = tokio::io::copy(&mut reader, &mut output)
-                            .await
-                            .map_err(error)?;
-                        if bytes != expected {
-                            return Err("Copy source changed".into());
-                        }
-                        output.sync_all().await.map_err(error)?;
-                        drop(output);
-                        account.validate()?;
-                        tokio::fs::rename(&partial, &destination)
-                            .await
-                            .map_err(error)?;
-                        hold.commit();
-                        Ok(bytes)
-                    }));
-                }
-                Ok(json!(true))
-            }
-            "reader_copy_cancel" => {
-                let tasks = std::mem::take(&mut self.reader_tasks);
-                for task in &tasks {
-                    task.abort();
-                }
-                for task in tasks {
-                    let _ = task.await;
-                }
-                Ok(json!(self.bandwidth.get_stats()))
-            }
-            "reader_copy_finish" => {
-                let mut sizes = Vec::new();
-                let mut failure = None;
-                for task in std::mem::take(&mut self.reader_tasks) {
-                    match task.await {
-                        Ok(Ok(size)) => sizes.push(size),
-                        Ok(Err(error)) => failure = Some(error),
-                        Err(error) => failure = Some(error.to_string()),
-                    }
-                }
-                if let Some(error) = failure {
-                    return Err(error);
-                }
-                Ok(json!(sizes))
-            }
-            "asset_limits" => {
-                crate::workspace::assets::configure_limits(
-                    request["previews"]
-                        .as_u64()
-                        .ok_or("Missing preview limit")?,
-                    request["thumbnails"]
-                        .as_u64()
-                        .ok_or("Missing thumbnail limit")?,
-                );
-                Ok(json!(true))
-            }
-            "asset_abort" => {
-                let task = self.asset_task.take().ok_or("No asset task")?;
-                task.abort();
-                let _ = task.await;
-                Ok(json!(true))
-            }
-            "asset_finish" => Ok(json!(self
-                .asset_task
-                .take()
-                .ok_or("No asset task")?
-                .await
-                .map_err(error)??)),
-            "asset_cancel" => {
-                let account = AccountGuard::open(&self.root, Some(text(&request, "owner")?))?;
-                Ok(json!(crate::workspace::assets::cancel_request(
-                    &account,
-                    text(&request, "requestId")?
-                )?))
-            }
-            "asset_clear" => {
-                let account = AccountGuard::open(&self.root, Some(text(&request, "owner")?))?;
-                crate::workspace::assets::clear_at(
-                    &self.root,
-                    &self.root.join("asset-cache"),
-                    account.owner,
-                    text(&request, "category")?,
-                )
-                .await?;
-                account.validate()?;
-                Ok(json!(true))
-            }
-            "thumbnail_batch" => {
-                let account = AccountGuard::open(&self.root, Some(text(&request, "owner")?))?;
-                let source = child(&self.root, text(&request, "source")?)?;
-                let results = futures::future::join_all((0..6).map(|index| {
-                    let source = source.clone();
-                    let account = account.clone();
-                    let target = self.root.join(format!("rendered-{index}.jpg"));
-                    async move {
-                        crate::commands::preview::create_resized_thumbnail(
-                            source,
-                            target,
-                            Some(account),
-                        )
-                        .await
-                    }
-                }))
-                .await;
-                let mut sizes = Vec::new();
-                for result in results {
-                    let path = result?;
-                    let (width, height) = image::image_dimensions(path).map_err(error)?;
-                    sizes.push(json!({"width":width,"height":height}));
-                }
-                Ok(json!({"peak":crate::workspace::assets::decode_peak(),"sizes":sizes}))
-            }
-            _ => Err("Unknown assets E2E command".into()),
-        }
-    }
-
     async fn dispatch_traffic(&mut self, request: Value) -> Result<Value, String> {
         match text(&request, "command")? {
             "traffic_windows_clock" => {
@@ -4376,622 +3799,6 @@ impl Driver {
                 .map_err(error)
             }
             _ => Err("Unknown search E2E command".into()),
-        }
-    }
-
-    async fn dispatch_servers(&mut self, request: Value) -> Result<Value, String> {
-        match text(&request, "command")? {
-            "webdav_upload_fixture" => {
-                use tokio::io::AsyncReadExt;
-                let account = AccountGuard::open(&self.root, Some(text(&request, "owner")?))?;
-                let source = child(&self.root, text(&request, "source")?)?;
-                let target = child(&self.root, text(&request, "target")?)?;
-                let count = std::sync::atomic::AtomicU32::new(0);
-                let fail = request["failAttempts"].as_u64().unwrap_or(0) as u32;
-                let forbidden = request["forbidden"].as_bool().unwrap_or(false);
-                let outcome = crate::webdav::retry_upload(
-                    2,
-                    || async {
-                        account
-                            .validate()
-                            .map_err(|_| dav_server::fs::FsError::Forbidden)?;
-                        let attempt = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        let mut file = tokio::fs::File::open(&source)
-                            .await
-                            .map_err(|_| dav_server::fs::FsError::NotFound)?;
-                        let mut bytes = Vec::new();
-                        file.read_to_end(&mut bytes)
-                            .await
-                            .map_err(|_| dav_server::fs::FsError::GeneralFailure)?;
-                        if forbidden {
-                            return Err(dav_server::fs::FsError::Forbidden);
-                        }
-                        if attempt < fail {
-                            return Err(dav_server::fs::FsError::IsRemote);
-                        }
-                        // Controlled Telegram upload boundary: one committed file.
-                        tokio::fs::write(&target, bytes)
-                            .await
-                            .map_err(|_| dav_server::fs::FsError::GeneralFailure)?;
-                        Ok(())
-                    },
-                    || {
-                        account
-                            .validate()
-                            .map_err(|_| dav_server::fs::FsError::Forbidden)
-                    },
-                    1,
-                    2,
-                )
-                .await;
-                Ok(
-                    json!({"attempts":count.load(std::sync::atomic::Ordering::SeqCst),"error":outcome.err().map(|error|format!("{error:?}"))}),
-                )
-            }
-            "start_media_fixture" => {
-                let owner = crate::workspace::current_owner(&self.root)?;
-                let fixture = MediaFixture {
-                    bandwidth: self.bandwidth.clone(),
-                    network: self.network.clone(),
-                    root: self.root.clone(),
-                    source: child(&self.root, text(&request, "source")?)?,
-                    filename: text(&request, "filename")?.to_string(),
-                    resolutions: Arc::new(AtomicU64::new(0)),
-                    resolution_gate: Arc::new(tokio::sync::Notify::new()),
-                    body_checkpoint: Arc::new(tokio::sync::Barrier::new(2)),
-                    cache: Arc::new(crate::server::MediaResolutionCache::new(
-                        request["cacheEntries"].as_u64().unwrap_or(64) as usize,
-                        std::time::Duration::from_millis(
-                            request["cacheTtlMs"].as_u64().unwrap_or(120_000),
-                        ),
-                    )),
-                };
-                let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(error)?;
-                let address = listener.local_addr().map_err(error)?;
-                let crypto = self.crypto.clone();
-                let credential = crypto.current_session().and_then(|session| {
-                    crypto
-                        .create_operation_handle(
-                            session,
-                            crypto::state::OperationClass::MediaStream,
-                        )
-                        .ok()
-                });
-                let server = actix_web::HttpServer::new(move || {
-                    actix_web::App::new()
-                        .app_data(actix_web::web::Data::new(crypto.clone()))
-                        .app_data(actix_web::web::Data::new(fixture.clone()))
-                        .route("/media", actix_web::web::get().to(fixture_media))
-                        .route(
-                            "/body-checkpoint",
-                            actix_web::web::post().to(
-                                |fixture: actix_web::web::Data<MediaFixture>| async move {
-                                    fixture.body_checkpoint.wait().await;
-                                    actix_web::HttpResponse::NoContent().finish()
-                                },
-                            ),
-                        )
-                        .route(
-                            "/resolve-continue",
-                            actix_web::web::post().to(
-                                |fixture: actix_web::web::Data<MediaFixture>| async move {
-                                    fixture.resolution_gate.notify_one();
-                                    actix_web::HttpResponse::NoContent().finish()
-                                },
-                            ),
-                        )
-                        .route(
-                            "/resolutions",
-                            actix_web::web::get().to(
-                                |fixture: actix_web::web::Data<MediaFixture>| async move {
-                                    actix_web::HttpResponse::Ok().json(
-                                        fixture
-                                            .resolutions
-                                            .load(std::sync::atomic::Ordering::SeqCst),
-                                    )
-                                },
-                            ),
-                        )
-                })
-                .workers(2)
-                .listen(listener)
-                .map_err(error)?
-                .run();
-                self.servers.push((server.handle(), tokio::spawn(server)));
-                Ok(
-                    json!({"url": format!("http://{address}/media?owner={owner}"), "credential":credential.map(|value| value.to_string())}),
-                )
-            }
-            "start_ad_server" => {
-                let listener = crate::server::bind_ad_listener().map_err(error)?;
-                let address = listener.local_addr().map_err(error)?;
-                let server = if let Some(url) = request["fixtureUrl"].as_str() {
-                    crate::server::start_ad_fixture(listener, url.to_string())
-                } else {
-                    crate::server::start_ad_server(listener)
-                }
-                .map_err(error)?;
-                self.servers.push((server.handle(), tokio::spawn(server)));
-                Ok(
-                    json!({"url":format!("http://{address}"),"port":address.port(),"publishedStreamPort":crate::stream_port()}),
-                )
-            }
-            "stop_ad_server" => {
-                let (handle, task) = self.servers.pop().ok_or("No separate server")?;
-                handle.stop(true).await;
-                task.await.map_err(error)?.map_err(error)?;
-                Ok(json!({"sponsorPort":crate::server::sponsor_port()}))
-            }
-            "sponsor_load_verified" => {
-                crate::commands::supporter::load_sponsor_fixture(
-                    text(&request, "token")?,
-                    text(&request, "devicePublicKey")?,
-                    text(&request, "servicePublicKey")?,
-                    request["now"].as_i64().ok_or("Missing now")?,
-                )
-                .await?;
-                Ok(json!(true))
-            }
-            "start_stream_server" => {
-                // Production bind path: the preferred port, or an assigned one
-                // when another process already holds it.
-                let preferred = request["preferredPort"]
-                    .as_u64()
-                    .and_then(|port| u16::try_from(port).ok())
-                    .ok_or("Missing preferredPort")?;
-                let listener = crate::server::bind_stream_listener(preferred).map_err(error)?;
-                let address = listener.local_addr().map_err(error)?;
-                let server = crate::server::start_server_with_listener(
-                    crate::server::StreamContext {
-                        state: disconnected(),
-                        token: "synthetic-e2e-stream-token".to_string().into(),
-                        db_pool: crate::db::init_db_at(&self.root)?,
-                        transcode_manager: Arc::new(crate::transcode::TranscodeManager::new(
-                            self.root.join("transcode"),
-                        )),
-                        crypto_state: self.crypto.clone(),
-                        account_root: self.root.clone(),
-                        network: self.network.clone(),
-                        bandwidth: self.bandwidth.clone(),
-                    },
-                    listener,
-                )
-                .map_err(error)?;
-                self.servers.push((server.handle(), tokio::spawn(server)));
-                Ok(json!({
-                    "url": format!("http://{address}"),
-                    "port": address.port(),
-                    "publishedPort": crate::stream_port(),
-                }))
-            }
-            "api_seed_catalog" => {
-                // Controlled Telegram boundary: what walking the signed-in
-                // account's folders would have returned.
-                let owner = crate::workspace::current_owner(&self.root)?;
-                let folders = request["folders"]
-                    .as_array()
-                    .ok_or("Missing folders")?
-                    .iter()
-                    .map(|folder| crate::api_catalog::Folder {
-                        id: folder["id"].as_i64(),
-                        name: folder["name"].as_str().unwrap_or_default().to_string(),
-                    })
-                    .collect();
-                let files = request["files"]
-                    .as_array()
-                    .ok_or("Missing files")?
-                    .iter()
-                    .map(|file| {
-                        let created = crate::app_time::parse_rfc3339_seconds(
-                            file["created"].as_str().ok_or("Missing created")?,
-                        )
-                        .ok_or("Invalid created")?;
-                        let name = file["name"].as_str().ok_or("Missing name")?.to_string();
-                        Ok(crate::api_catalog::ApiFile {
-                            is_multipart: false,
-                            part_count: None,
-                            id: file["id"].as_i64().ok_or("Missing id")?,
-                            folder_id: file["folder"].as_i64(),
-                            document_id: file["documentId"].as_i64(),
-                            document_name: file["uploadedAs"].as_str().unwrap_or(&name).to_string(),
-                            name,
-                            size: file["size"].as_u64().ok_or("Missing size")?,
-                            mime_type: file["mime"].as_str().map(str::to_string),
-                            created_at: crate::api_catalog::rfc3339(created),
-                            encrypted: file["encrypted"].as_bool().unwrap_or(false),
-                            timestamp: created,
-                            is_document: true,
-                        })
-                    })
-                    .collect::<Result<Vec<_>, String>>()?;
-                crate::api_catalog::seed(
-                    owner,
-                    folders,
-                    files,
-                    request["complete"].as_bool().unwrap_or(true),
-                );
-                if request["mutable"] == true {
-                    crate::api_catalog::fixture_allow_mutations(AccountGuard::open(
-                        &self.root, None,
-                    )?)?;
-                }
-                Ok(json!(true))
-            }
-            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-            "supporter_local_receipt" => {
-                let root = self.profile_root(&request)?;
-                crate::commands::supporter::fixture_local_receipt(&root, &request).await
-            }
-            "supporter_verify" => crate::commands::supporter::verify_issued_token(
-                text(&request, "token")?,
-                text(&request, "devicePublicKey")?,
-                text(&request, "servicePublicKey")?,
-                request["now"].as_i64().ok_or("Missing now")?,
-            ),
-            "integration_prepare"
-            | "integration_persist_settings"
-            | "integration_archive_list"
-            | "integration_video_metadata"
-            | "integration_multipart_surface"
-            | "integration_content_upload"
-            | "integration_remote_url"
-            | "integration_enqueue_url"
-            | "integration_rotate"
-            | "integration_enable"
-            | "integration_webdav_read"
-            | "integration_file_mutation"
-            | "integration_revoke" => {
-                use crate::commands::{api_settings, webdav_settings};
-                let root = self.root.clone();
-                if !root.join(".integration-home").is_file() {
-                    return Err("Disposable integration profile required".into());
-                }
-                let network = self.network.clone();
-                let bandwidth = self.bandwidth.clone();
-                let app = self.sync_app()?.handle().clone();
-                let data = app.path().app_data_dir().map_err(error)?;
-                let cache = app.path().app_cache_dir().map_err(error)?;
-                if !data.starts_with(&root) || !cache.starts_with(&root) {
-                    return Err("Integration profile must resolve inside the fixture".into());
-                }
-                match text(&request, "command")? {
-                    "integration_webdav_read" => Ok(
-                        json!({"settings":webdav_settings::cmd_get_webdav_settings(app).await?, "data":data}),
-                    ),
-                    "integration_prepare" => {
-                        std::fs::create_dir_all(&data).map_err(error)?;
-                        std::fs::copy(root.join("telegram.session"), data.join("telegram.session"))
-                            .map_err(error)?;
-                        app.manage(network);
-                        app.manage(bandwidth);
-                        app.manage(crate::ApiServerLifecycle(
-                            crate::server_lifecycle::LocalServerLifecycle::new(),
-                        ));
-                        app.manage(crate::WebDavServerLifecycle(
-                            crate::server_lifecycle::LocalServerLifecycle::new(),
-                        ));
-                        Ok(json!(true))
-                    }
-                    #[cfg(desktop)]
-                    "integration_persist_settings" => {
-                        persist_settings_concurrently(app, root, data, request).await
-                    }
-                    "integration_multipart_surface" => {
-                        on_heap(|| multipart_surfaces::run(app, &request)).await
-                    }
-                    "integration_content_upload" => {
-                        on_heap(|| upload_dedup::run(app, &root, &data, &request)).await
-                    }
-                    "integration_archive_list" | "integration_video_metadata" => {
-                        use grammers_client::types::{Message, PeerMap};
-                        let session = crate::workspace::open_session(&data).map_err(error)?;
-                        crate::workspace::register_session(&data, &session)?;
-                        let pool = grammers_mtsender::SenderPool::new(session.clone(), 1);
-                        let client = grammers_client::Client::new(&pool);
-                        drop(pool);
-                        let state = app.state::<TelegramState>();
-                        *state.client.lock().await = Some(client.clone());
-                        *state.session.lock().await = Some(session);
-                        let video = request["command"] == "integration_video_metadata";
-                        let bytes: &[u8] = if video && request["plain"] == true {
-                            include_bytes!("../tests/fixtures/video-upload/synthetic-h264.mp4")
-                        } else if !video && request["plain"] == true {
-                            include_bytes!("../test-support/archives/solid-two-files.7z")
-                        } else {
-                            include_bytes!("../test-support/crypto-vectors/current-envelope.tdenc")
-                        };
-                        let downloaded = Arc::new(AtomicU64::new(0));
-                        let row = raw_inventory_row(&json!({
-                            "name":request["name"], "caption":request["caption"],
-                            "size":request["size"].as_u64().unwrap_or(bytes.len() as u64),
-                            "mime":if video {"video/mp4"} else if request["plain"] == true {"application/octet-stream"} else {"application/zip"}
-                        }));
-                        let fixture = PreviewSource {
-                            message: Message::from_raw(&client, row.0, None, &PeerMap::new([], [])),
-                            downloaded: downloaded.clone(),
-                            bytes,
-                        };
-                        let result = PREVIEW_SOURCE
-                            .scope(fixture, async {
-                                if video {
-                                    crate::commands::video_metadata::cmd_get_video_metadata(
-                                        1,
-                                        None,
-                                        state,
-                                        app.clone(),
-                                        app.state(),
-                                    )
-                                    .await
-                                    .map(|metadata| json!(metadata))
-                                } else if let Some(index) = request["entry"].as_u64() {
-                                    crate::commands::archive::cmd_extract_archive_entry(
-                                        1,
-                                        None,
-                                        index as usize,
-                                        app.clone(),
-                                        state,
-                                        app.state(),
-                                    )
-                                    .await
-                                    .map(|entry| json!(entry))
-                                } else {
-                                    crate::commands::archive::cmd_list_archive_contents(
-                                        1,
-                                        None,
-                                        app.clone(),
-                                        state,
-                                        app.state(),
-                                    )
-                                    .await
-                                    .map(|entries| json!(entries))
-                                }
-                            })
-                            .await;
-                        Ok(json!({
-                            "metadata":result.as_ref().ok(),
-                            "error":result.as_ref().err(),
-                            "downloaded":downloaded.load(std::sync::atomic::Ordering::SeqCst)
-                        }))
-                    }
-                    "integration_remote_url" => {
-                        // Exercise IPC without a live remote or Telegram session. A malformed
-                        // URL is a second independent refusal before any network request.
-                        let result = crate::commands::fs::cmd_upload_from_url(
-                            String::new(),
-                            None,
-                            text(&request, "id")?.to_owned(),
-                            None,
-                            None,
-                            None,
-                            None,
-                            None,
-                            app.clone(),
-                            app.state(),
-                            app.state(),
-                            app.state(),
-                            app.state(),
-                            app.state(),
-                            Some("101".into()),
-                            None,
-                        )
-                        .await?;
-                        Ok(json!(result))
-                    }
-                    "integration_enqueue_url" => {
-                        use crate::transfer_engine::{cmd_transfer_enqueue_many, TransferEngine};
-                        if app.try_state::<Arc<TransferEngine>>().is_none() {
-                            app.manage(TransferEngine::initialize(app.clone())?);
-                        }
-                        let job = serde_json::from_value(json!({
-                            "id": text(&request, "id")?, "ownerId": "101",
-                            "direction": "upload", "kind": "url_upload",
-                            "filename": "test.bin", "url": "https://example.invalid/test.bin",
-                            "initialStatus": "paused"
-                        }))
-                        .map_err(error)?;
-                        let jobs = cmd_transfer_enqueue_many(vec![job], app.state()).await?;
-                        let paths = app.state::<Arc<TransferEngine>>().active_paths().await;
-                        Ok(json!({"jobs": jobs, "paths": paths}))
-                    }
-                    "integration_file_mutation" => {
-                        let owner = text(&request, "owner")?.to_owned();
-                        let account = AccountGuard::open(&root, Some(&owner))?;
-                        let message = request["id"]
-                            .as_i64()
-                            .and_then(|id| i32::try_from(id).ok())
-                            .ok_or("Expected file ID")?;
-                        let result = crate::workspace::with_operation_account(&account, async {
-                            if let Some(name) = request["name"].as_str() {
-                                crate::commands::fs::cmd_rename_file(
-                                    message,
-                                    None,
-                                    name.to_owned(),
-                                    app.state(),
-                                    Some(false),
-                                    app.clone(),
-                                    Some(owner),
-                                )
-                                .await
-                            } else {
-                                crate::commands::fs::cmd_delete_file(
-                                    message,
-                                    None,
-                                    app.state(),
-                                    app.state(),
-                                    app.clone(),
-                                    Some(owner),
-                                )
-                                .await
-                            }
-                        })
-                        .await?;
-                        Ok(json!(result))
-                    }
-                    "integration_revoke" => {
-                        crate::commands::sharing::cmd_revoke_share(
-                            app.clone(),
-                            Some(text(&request, "owner")?.to_owned()),
-                            text(&request, "id")?.to_owned(),
-                            app.state::<crate::db::DbConnection>(),
-                        )
-                        .await?;
-                        Ok(json!(true))
-                    }
-                    "integration_rotate" => match text(&request, "service")? {
-                        "rest" => Ok(json!(api_settings::cmd_regenerate_api_key(app).await?)),
-                        "dav" => Ok(json!(
-                            webdav_settings::cmd_regenerate_webdav_token(app)
-                                .await?
-                                .token
-                        )),
-                        _ => Err("Unknown service".into()),
-                    },
-                    _ => {
-                        let enabled = request["enabled"]
-                            .as_bool()
-                            .ok_or("Expected enabled flag")?;
-                        let port = request["port"]
-                            .as_u64()
-                            .and_then(|n| u16::try_from(n).ok())
-                            .ok_or("Invalid port")?;
-                        match text(&request, "service")? {
-                            "rest" => Ok(json!(
-                                api_settings::cmd_update_api_settings(enabled, port, app).await?
-                            )),
-                            "dav" => Ok(json!(
-                                webdav_settings::cmd_update_webdav_settings(
-                                    enabled,
-                                    port,
-                                    false,
-                                    request["exposeUnlockedEncrypted"].as_bool(),
-                                    app
-                                )
-                                .await?
-                            )),
-                            _ => Err("Unknown service".into()),
-                        }
-                    }
-                }
-            }
-            "start_webdav" => {
-                // The WebDAV server exactly as the application serves it;
-                // only the Telegram connection is absent.
-                let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(error)?;
-                let address = listener.local_addr().map_err(error)?;
-                let staging = self.root.join("webdav-staging");
-                std::fs::create_dir_all(&staging).map_err(error)?;
-                let state = if request["encryptedFixture"] == true {
-                    Arc::new(self.sync_app()?.state::<TelegramState>().inner().clone())
-                } else {
-                    disconnected()
-                };
-                if request["retainSession"] == true {
-                    // Match a live runner's session lifetime, without a Telegram client.
-                    let session = crate::workspace::open_session(&self.root).map_err(error)?;
-                    crate::workspace::register_session(&self.root, &session)?;
-                    *state.session.lock().await = Some(session);
-                    self.retained_sessions.push(state.clone());
-                }
-                let lifecycle = self
-                    .sync_app
-                    .as_ref()
-                    .and_then(|app| {
-                        app.try_state::<crate::WebDavServerLifecycle>()
-                            .map(|l| l.0.clone())
-                    })
-                    .unwrap_or_else(crate::server_lifecycle::LocalServerLifecycle::new);
-                let generation = lifecycle.request_restart();
-                let filesystem = crate::webdav::TelegramDavFs::new(
-                    state,
-                    self.bandwidth.clone(),
-                    self.network.clone(),
-                    request["writeEnabled"].as_bool().unwrap_or(false),
-                    staging,
-                    self.root.clone(),
-                )
-                .with_remote_error(request["remoteError"].as_str().map(str::to_string))
-                .with_catalog_fixture(request["catalogFixture"] == true)
-                .with_unlocked_encrypted(
-                    self.crypto.clone(),
-                    request["exposeUnlockedEncrypted"] == true,
-                    lifecycle,
-                    generation,
-                );
-                self.webdav_filesystems.push(filesystem.clone());
-                let server = crate::webdav::serve(
-                    listener,
-                    filesystem,
-                    crate::commands::webdav_settings::hash_token(text(&request, "token")?),
-                )
-                .map_err(error)?;
-                self.servers.push((server.handle(), tokio::spawn(server)));
-                Ok(json!({"url":format!("http://{address}")}))
-            }
-            "webdav_expire_root_index" => {
-                let filesystem = self
-                    .webdav_filesystems
-                    .last()
-                    .ok_or("No WebDAV fixture is running")?;
-                Ok(json!(filesystem.fixture_expire_root_index().await))
-            }
-            "release_retained_sessions" => {
-                let mut released = 0;
-                for state in self.retained_sessions.drain(..) {
-                    if state.session.lock().await.take().is_some() {
-                        released += 1;
-                    }
-                }
-                Ok(json!(released))
-            }
-            "start_api" => {
-                // The REST API server exactly as the application serves it;
-                // only the Telegram connection is absent.
-                let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(error)?;
-                let address = listener.local_addr().map_err(error)?;
-                let server = crate::api_routes::serve(
-                    listener,
-                    crate::api_routes::ApiServerParts {
-                        telegram: disconnected(),
-                        key_hash: request["key"]
-                            .as_str()
-                            .map(crate::commands::api_settings::hash_key),
-                        cache_dirs: crate::api_routes::CacheDirs {
-                            account_root: self.profile_root(&request)?,
-                            thumbnail_dir: self.root.join("thumbnails"),
-                            preview_dir: self.root.join("previews"),
-                        },
-                        bandwidth: self.bandwidth.clone(),
-                        network: self.network.clone(),
-                        database: crate::db::init_db_at(&self.root)?,
-                    },
-                )
-                .map_err(error)?;
-                self.servers.push((server.handle(), tokio::spawn(server)));
-                Ok(json!({"url":format!("http://{address}")}))
-            }
-            "start_http" => {
-                let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(error)?;
-                let address = listener.local_addr().map_err(error)?;
-                let server = crate::server::start_server_with_listener(
-                    crate::server::StreamContext {
-                        state: disconnected(),
-                        token: "synthetic-e2e-stream-token".to_string().into(),
-                        db_pool: crate::db::init_db_at(&self.root)?,
-                        transcode_manager: Arc::new(crate::transcode::TranscodeManager::new(
-                            self.root.join("transcode"),
-                        )),
-                        crypto_state: self.crypto.clone(),
-                        account_root: self.root.clone(),
-                        network: self.network.clone(),
-                        bandwidth: self.bandwidth.clone(),
-                    },
-                    listener,
-                )
-                .map_err(error)?;
-                self.servers.push((server.handle(), tokio::spawn(server)));
-                Ok(json!({"url":format!("http://{address}")}))
-            }
-            _ => Err("Unknown servers E2E command".into()),
         }
     }
 
@@ -5564,258 +4371,6 @@ impl Driver {
         }
     }
 
-    async fn dispatch_sync(&mut self, request: Value) -> Result<Value, String> {
-        match text(&request, "command")? {
-            "sync_seed_pair" => {
-                // A mapping row exactly as the application stores it. The local
-                // folder is a real directory inside the fixture.
-                let local = child(&self.root, text(&request, "folder")?)?;
-                std::fs::create_dir_all(&local).map_err(error)?;
-                let local_path = local.canonicalize().map_err(error)?;
-                let local_path = local_path
-                    .to_str()
-                    .ok_or("Fixture path is not UTF-8")?
-                    .to_string();
-                let direction = request["direction"]
-                    .as_str()
-                    .unwrap_or("bidirectional")
-                    .to_string();
-                let policy = StoredPairPolicy {
-                    account_owner: Some("101".into()),
-                    preferences: serde_json::from_value::<sync_engine::policy::SyncPreferences>(
-                        request
-                            .get("preferences")
-                            .cloned()
-                            .unwrap_or_else(|| json!({})),
-                    )
-                    .map_err(error)?
-                    .validated()?,
-                };
-                let db = crate::db::init_db_at(&self.root)?;
-                crate::db::with_connection(db, move |connection| {
-                    let mut insert = connection
-                        .prepare("INSERT INTO sync_pairs (local_path, channel_id, folder_key, label, sync_direction, is_active, created_at) VALUES (?, 4242, '4242', NULL, ?, 1, 1)")
-                        .map_err(error)?;
-                    insert.bind((1, local_path.as_str())).map_err(error)?;
-                    insert.bind((2, direction.as_str())).map_err(error)?;
-                    insert.next().map_err(error)?;
-                    drop(insert);
-                    let mut id = connection.prepare("SELECT last_insert_rowid()").map_err(error)?;
-                    id.next().map_err(error)?;
-                    let id = id.read::<i64, _>(0).map_err(error)?;
-                    sync_config::write_pair_policy(connection, id, &policy)?;
-                    Ok(json!({"pairId": id}))
-                })
-                .await
-            }
-            "sync_set_preferences" => {
-                let pair_id = request["pairId"].as_i64().ok_or("Missing pairId")?;
-                let policy = StoredPairPolicy {
-                    account_owner: Some("101".into()),
-                    preferences: serde_json::from_value::<sync_engine::policy::SyncPreferences>(
-                        request["preferences"].clone(),
-                    )
-                    .map_err(error)?
-                    .validated()?,
-                };
-                sync_config::save_pair_policy(crate::db::init_db_at(&self.root)?, pair_id, &policy)
-                    .await?;
-                Ok(json!(true))
-            }
-            "sync_cycle" => {
-                // Production scanning, baselining and planning against real
-                // files and SQLite. Only the list of Telegram file messages is
-                // supplied by the journey.
-                let pair_id = request["pairId"].as_i64().ok_or("Missing pairId")?;
-                let db = crate::db::init_db_at(&self.root)?;
-                let pair = sync_config::load_pairs(db.clone(), false)
-                    .await?
-                    .into_iter()
-                    .find(|pair| pair.id == pair_id)
-                    .ok_or("Sync mapping was not found")?;
-                let mut files: Vec<sync_engine::RemoteFile> =
-                    serde_json::from_value(request["remoteFiles"].clone()).map_err(error)?;
-                // A protected file is placed by the path inside its envelope,
-                // read with the vault exactly as a scan does. The journey
-                // supplies the envelope a scan would fetch from Telegram.
-                let vault_key = self.crypto.get_current_wrapping_key().ok();
-                for (file, described) in files.iter_mut().zip(
-                    request["remoteFiles"]
-                        .as_array()
-                        .ok_or("Missing remoteFiles")?,
-                ) {
-                    let (Some(envelope), Some(vault_key)) =
-                        (described["envelope"].as_str(), vault_key.as_ref())
-                    else {
-                        continue;
-                    };
-                    let bytes = tokio::fs::read(child(&self.root, envelope)?)
-                        .await
-                        .map_err(error)?;
-                    let header = EnvelopeHeader::parse(&bytes).map_err(error)?;
-                    let metadata = crate::commands::fs::protected_sync_metadata(
-                        &bytes[..header.core.header_length as usize],
-                        vault_key,
-                    )?;
-                    file.sync_path = metadata.sync_path;
-                    file.plaintext_size = Some(metadata.plaintext_size);
-                }
-                let mode = match request["scanner"].as_str().unwrap_or("full") {
-                    "full" => sync_engine::LocalScanMode::HashEveryFile,
-                    "incremental" => sync_engine::LocalScanMode::ReuseRecordedHashes,
-                    _ => return Err("Unknown scanner".into()),
-                };
-                let synced = sync_engine::load_synced_tree(&db, pair_id).await?;
-                let remote = sync_engine::build_remote_tree(&files, &synced, &pair.preferences)?;
-                let mut prepared =
-                    sync_engine::prepare_reconciliation(&db, &pair, mode, synced, remote).await?;
-                sync_engine::drop_settled_skips(&mut prepared);
-                let summary = json!({
-                    "operations": serde_json::to_value(&prepared.operations).map_err(error)?,
-                    "conflicts": prepared.conflicts,
-                    "hashed": prepared.hashed,
-                    "reused": prepared.reused,
-                    "baselined": prepared.baselined,
-                    "localFiles": prepared.local.len(),
-                    "remoteFiles": prepared.remote.len(),
-                    "multipart_skipped": prepared.multipart_skipped,
-                });
-                self.planned_sync = Some((pair_id, prepared));
-                Ok(summary)
-            }
-            "sync_execute" => {
-                // Run the prepared plan across the real executor, local
-                // staging, atomic publication and state writes.
-                let (pair_id, mut plan) = self.planned_sync.take().ok_or("Run sync_cycle first")?;
-                let db = crate::db::init_db_at(&self.root)?;
-                let pair = sync_config::load_pairs(db.clone(), false)
-                    .await?
-                    .into_iter()
-                    .find(|pair| pair.id == pair_id)
-                    .ok_or("Missing pair")?;
-                let settings = sync_config::load_settings(db.clone()).await?;
-                let app = self.sync_app()?.handle().clone();
-                let account = sync_engine::pair_account(&app, &pair)?;
-                let operations = std::mem::take(&mut plan.operations);
-                let results = on_heap(|| {
-                    sync_engine::executor::execute(
-                        &app, &db, &pair, &settings, operations, &account,
-                    )
-                })
-                .await;
-                let summary = serde_json::to_value(&results).map_err(error)?;
-                sync_engine::record_results(&db, pair_id, &plan, results, &Default::default())
-                    .await?;
-                Ok(summary)
-            }
-            "sync_cleanup_seed" => {
-                let pair = request["pairId"].as_i64().ok_or("Missing pairId")?;
-                let old: sync_engine::RemoteFile =
-                    serde_json::from_value(request["oldFile"].clone()).map_err(error)?;
-                let new: sync_engine::RemoteFile =
-                    serde_json::from_value(request["newFile"].clone()).map_err(error)?;
-                let old_tree = sync_engine::uploaded_tree(
-                    &[("replace.txt".into(), old.message_id)],
-                    std::slice::from_ref(&old),
-                );
-                let proof = crate::upload_publication::PublicationProof {
-                    message_id: new.message_id,
-                    document_id: new.media_id,
-                    stored_size: new.file_size,
-                };
-                let db = crate::db::init_db_at(&self.root)?;
-                sync_config::save_pending_cleanup(
-                    db,
-                    pair,
-                    &[sync_config::PendingCleanup {
-                        relative_path: "replace.txt".into(),
-                        old_message_id: old.message_id,
-                        new_message_id: new.message_id,
-                        old_remote_hash: old_tree
-                            .get("replace.txt")
-                            .map(|entry| entry.hash.clone()),
-                        new_document_identity: if request["legacy"] == true {
-                            None
-                        } else {
-                            proof.identity()
-                        },
-                    }],
-                )
-                .await?;
-                Ok(json!(true))
-            }
-            "sync_cleanup_run" => {
-                let pair = request["pairId"].as_i64().ok_or("Missing pairId")?;
-                let files: Vec<sync_engine::RemoteFile> =
-                    serde_json::from_value(request["remoteFiles"].clone()).map_err(error)?;
-                let db = crate::db::init_db_at(&self.root)?;
-                let account = AccountGuard::open(&self.root, None)?;
-                let deleted = std::sync::Mutex::new(Vec::new());
-                let result = sync_engine::cleanup_with(
-                    &db,
-                    pair,
-                    &account,
-                    |_| std::future::ready(Ok(files.clone())),
-                    |id| {
-                        deleted
-                            .lock()
-                            .unwrap_or_else(|error| error.into_inner())
-                            .push(id);
-                        std::future::ready(Ok(()))
-                    },
-                )
-                .await;
-                Ok(json!({"deleted":deleted.into_inner().map_err(error)?,"error":result.err()}))
-            }
-            "sync_record" => {
-                // Persist the outcome of the planned cycle. The executor's
-                // results and the read-back uploaded messages stand in for
-                // Telegram; an empty `uploadedFiles` models an engine that
-                // stopped before it could verify its uploads.
-                let (pair_id, prepared) = self.planned_sync.take().ok_or("Run sync_cycle first")?;
-                let db = crate::db::init_db_at(&self.root)?;
-                let results: Vec<sync_engine::executor::ExecutionResult> =
-                    serde_json::from_value(request["results"].clone()).map_err(error)?;
-                let uploads =
-                    sync_engine::journal_uploads(&db, pair_id, &prepared.local, &results).await?;
-                let uploaded_files: Vec<sync_engine::RemoteFile> = serde_json::from_value(
-                    request
-                        .get("uploadedFiles")
-                        .cloned()
-                        .unwrap_or_else(|| json!([])),
-                )
-                .map_err(error)?;
-                let uploaded = sync_engine::uploaded_tree(&uploads, &uploaded_files);
-                sync_engine::record_results(&db, pair_id, &prepared, results, &uploaded).await?;
-                Ok(json!({"journaledUploads": uploads.len(), "verifiedUploads": uploaded.len()}))
-            }
-            "sync_state" => {
-                let pair_id = request["pairId"].as_i64().ok_or("Missing pairId")?;
-                let db = crate::db::init_db_at(&self.root)?;
-                crate::db::with_connection(db, move |connection| {
-                    let mut query = connection
-                        .prepare("SELECT relative_path, sync_status, message_id, remote_hash, local_mtime, file_size FROM sync_state WHERE pair_id = ? ORDER BY relative_path")
-                        .map_err(error)?;
-                    query.bind((1, pair_id)).map_err(error)?;
-                    let mut rows = Vec::new();
-                    while let sqlite::State::Row = query.next().map_err(error)? {
-                        rows.push(json!({
-                            "path": query.read::<String, _>(0).map_err(error)?,
-                            "status": query.read::<String, _>(1).map_err(error)?,
-                            "messageId": query.read::<Option<i64>, _>(2).map_err(error)?,
-                            "remoteHashRecorded": query.read::<Option<String>, _>(3).map_err(error)?.is_some_and(|hash| hash.starts_with("v2:")),
-                            "localMtimeRecorded": query.read::<Option<i64>, _>(4).map_err(error)?.is_some(),
-                            "fileSize": query.read::<i64, _>(5).map_err(error)?,
-                        }));
-                    }
-                    Ok(json!(rows))
-                })
-                .await
-            }
-            _ => Err("Unknown sync E2E command".into()),
-        }
-    }
-
     async fn finish_video_upload(&mut self) -> Result<Value, String> {
         let journey = self
             .video_upload
@@ -5824,391 +4379,6 @@ impl Driver {
         // Keep the sender alive while the production operation is awaiting I/O.
         let _cancel = journey.cancel;
         journey.task.await.map_err(error)?
-    }
-
-    async fn dispatch_transfers(&mut self, request: Value) -> Result<Value, String> {
-        match text(&request, "command")? {
-            "video_upload_prepare" | "video_upload_start" => {
-                if self.video_upload.is_some() {
-                    return Err("A video upload is already running".into());
-                }
-                let account = AccountGuard::open(&self.root, Some(text(&request, "owner")?))?;
-                account.validate()?;
-                let source = child(&self.root, text(&request, "source")?)?;
-                let name = text(&request, "source")?.to_string();
-                let mode = text(&request, "mode")? == "media";
-                let filename_caption = request["filenameCaption"].as_bool();
-                // Only the fixture root or a single child directory can be exposed as resources.
-                let resource = match request["fixtureResourceName"].as_str() {
-                    Some(name) => {
-                        if !matches!(
-                            Path::new(name).components().next(),
-                            Some(std::path::Component::Normal(_))
-                        ) {
-                            return Err("Expected a fixture resource directory name".into());
-                        }
-                        Some(child(&self.root, name)?)
-                    }
-                    None => (request["fixtureResource"] == true).then(|| self.root.clone()),
-                };
-                let transport = Arc::new(FixtureVideoUploadTransport {
-                    root: self.root.clone(),
-                    block_thumbnail: request["blockThumbnail"] == true,
-                    block_main_upload: request["blockMainUpload"] == true,
-                    fail_thumbnail: request["failThumbnail"] == true,
-                    fail_publish: request["failPublish"] == true,
-                    release: tokio::sync::Notify::new(),
-                    thumbnail_requests: AtomicU64::new(0),
-                    preparation_completed: std::sync::atomic::AtomicBool::new(false),
-                    main_upload_requests: AtomicU64::new(0),
-                    send_attempts: AtomicU64::new(0),
-                    capture: std::sync::Mutex::new(Value::Null),
-                });
-                let (cancel_tx, mut cancel) = tokio::sync::oneshot::channel();
-                let network = self.network.clone();
-                let bandwidth = self.bandwidth.clone();
-                let boundary = transport.clone();
-                let task = tokio::spawn(async move {
-                    let result = async {
-                        let Some(video) = crate::desktop_video_upload::prepare_for_account(
-                            crate::desktop_video_upload::VideoSource {
-                                path: source.to_str().ok_or("Invalid source path")?,
-                                upload_name: &name,
-                                media_mode: mode,
-                                mime_type: "video/mp4",
-                            },
-                            resource,
-                            crate::desktop_video_upload::VideoUploadContext {
-                                account: &account,
-                                bandwidth: bandwidth.clone(),
-                                cancel: &mut cancel,
-                            },
-                        )
-                        .await?
-                        else {
-                            return Ok(json!({"video":false}));
-                        };
-                        boundary
-                            .preparation_completed
-                            .store(true, std::sync::atomic::Ordering::SeqCst);
-                        // Hold the controlled main Telegram upload boundary after
-                        // production preparation has admitted its preview. No file
-                        // part handle or publication exists until that boundary returns.
-                        boundary.main_upload_requests.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
-                        if boundary.block_main_upload {
-                            tokio::select! {
-                                biased;
-                                _ = &mut cancel => return Err("Transfer cancelled".into()),
-                                result = async {loop {
-                                    account.validate()?;
-                                    tokio::time::sleep(Duration::from_millis(50)).await;
-                                } #[allow(unreachable_code)] Ok::<(),String>(())} => {result?; unreachable!()},
-                                _ = boundary.release.notified() => {},
-                            }
-                        }
-                        let length = std::fs::metadata(&source).map_err(error)?.len();
-                        // File-part upload is a controlled external boundary; the
-                        // main payload need not be transferred again to inspect publication.
-                        let raw: grammers_tl_types::enums::InputFile = if length > 10 * 1024 * 1024
-                        {
-                            grammers_tl_types::types::InputFileBig {
-                                id: 101,
-                                parts: i32::try_from(length.div_ceil(512 * 1024)).map_err(error)?,
-                                name: name.clone(),
-                            }
-                            .into()
-                        } else {
-                            grammers_tl_types::types::InputFile {
-                                id: 101,
-                                parts: 1,
-                                name: name.clone(),
-                                md5_checksum: "controlled-telegram-part".into(),
-                            }
-                            .into()
-                        };
-                        let receipt = crate::desktop_video_upload::publish(
-                            &video,
-                            grammers_client::types::media::Uploaded::from_raw(raw),
-                            crate::desktop_video_upload::caption(&name, filename_caption),
-                            boundary.as_ref(),
-                            crate::desktop_video_upload::VideoUploadContext {
-                                account: &account,
-                                bandwidth: bandwidth.clone(),
-                                cancel: &mut cancel,
-                            },
-                            network.clone(),
-                        )
-                        .await?;
-                        Ok::<_, String>(json!({"video":true,"receipt":receipt}))
-                    }
-                    .await;
-                    let mut capture = boundary.capture.lock().map_err(error)?.clone();
-                    if capture.is_null() {
-                        capture = json!({});
-                    }
-                    capture["result"] = match result {
-                        Ok(value) => value,
-                        Err(error) => json!({"error":error}),
-                    };
-                    capture["preparationCompleted"] = json!(boundary
-                        .preparation_completed
-                        .load(std::sync::atomic::Ordering::SeqCst));
-                    capture["mainUploadRequests"] = json!(boundary
-                        .main_upload_requests
-                        .load(std::sync::atomic::Ordering::SeqCst));
-                    capture["thumbnailRequests"] = json!(boundary
-                        .thumbnail_requests
-                        .load(std::sync::atomic::Ordering::SeqCst));
-                    capture["sendAttempts"] = json!(boundary
-                        .send_attempts
-                        .load(std::sync::atomic::Ordering::SeqCst));
-                    capture["thumbnail"] =
-                        if boundary.root.join("video-upload-thumbnail.jpg").exists() {
-                            json!("video-upload-thumbnail.jpg")
-                        } else {
-                            Value::Null
-                        };
-                    capture["upBytes"] = json!(bandwidth.checked_stats()?.up_bytes);
-                    capture["pacerPending"] = json!(network.pacer.pending());
-                    // Fixture-only diagnostics retain the production child-process
-                    // outcome and timing when preparation fails before publication.
-                    capture["processes"] = json!(crate::process_budget::observations());
-                    Ok(capture)
-                });
-                self.video_upload = Some(FixtureVideoUploadJourney {
-                    transport,
-                    cancel: Some(cancel_tx),
-                    task,
-                });
-                if text(&request, "command")? == "video_upload_start" {
-                    Ok(json!(true))
-                } else {
-                    self.finish_video_upload().await
-                }
-            }
-            "video_upload_observe" => {
-                let journey = self
-                    .video_upload
-                    .as_ref()
-                    .ok_or("No video upload is running")?;
-                Ok(
-                    json!({"thumbnailRequests":journey.transport.thumbnail_requests.load(std::sync::atomic::Ordering::SeqCst),
-                    "mainUploadRequests":journey.transport.main_upload_requests.load(std::sync::atomic::Ordering::SeqCst),
-                    "preparationCompleted":journey.transport.preparation_completed.load(std::sync::atomic::Ordering::SeqCst),
-                    "sendAttempts":journey.transport.send_attempts.load(std::sync::atomic::Ordering::SeqCst),
-                    "finished":journey.task.is_finished(),"upBytes":self.bandwidth.checked_stats()?.up_bytes,
-                    "processes":crate::process_budget::observations()}),
-                )
-            }
-            "video_upload_release" => {
-                self.video_upload
-                    .as_ref()
-                    .ok_or("No video upload is running")?
-                    .transport
-                    .release
-                    .notify_one();
-                Ok(json!(true))
-            }
-            "video_upload_cancel" => {
-                if let Some(sender) = self
-                    .video_upload
-                    .as_mut()
-                    .ok_or("No video upload is running")?
-                    .cancel
-                    .take()
-                {
-                    let _ = sender.send(());
-                }
-                Ok(json!(true))
-            }
-            "video_upload_finish" => self.finish_video_upload().await,
-            "upload_resumable" => self.upload_resumable(&request).await,
-            "upload_session" => {
-                let resumable = self.resumable(&request).await?;
-                Ok(match resumable.session().await? {
-                    Some(session) => json!({
-                        "fileId": session.file_id,
-                        "totalParts": session.total_parts,
-                        "completedParts": session.completed_parts,
-                        "remoteName": session.remote_name,
-                        "protected": session.envelope_header.is_some(),
-                    }),
-                    None => Value::Null,
-                })
-            }
-            "upload_assemble" => {
-                // Join the stored parts in order, as Telegram does when the
-                // file is attached to a message.
-                let directory = child(&self.root, text(&request, "sink")?)?;
-                let file_id = request["fileId"].as_i64().ok_or("Missing fileId")?;
-                let total_parts = request["totalParts"].as_i64().ok_or("Missing totalParts")?;
-                let mut assembled = Vec::new();
-                for part in 0..total_parts {
-                    assembled.extend(
-                        tokio::fs::read(directory.join(format!("{file_id}-{part}.part")))
-                            .await
-                            .map_err(|_| format!("Part {part} was never stored"))?,
-                    );
-                }
-                let bytes = assembled.len();
-                tokio::fs::write(
-                    child(&self.root, text(&request, "destination")?)?,
-                    assembled,
-                )
-                .await
-                .map_err(error)?;
-                Ok(json!({"bytes": bytes}))
-            }
-            "publish_download" => {
-                let source = child(&self.root, text(&request, "source")?)?;
-                let destination = child(&self.root, text(&request, "destination")?)?;
-                let policy = serde_json::from_value(request["policy"].clone()).map_err(error)?;
-                let result = download_destination::publish_download_file(
-                    source,
-                    destination,
-                    policy,
-                    self.guard.clone(),
-                )
-                .await?;
-                serde_json::to_value(result).map_err(error)
-            }
-            "save_transfer" => {
-                let (store, _) =
-                    crate::transfer_engine::TransferStore::open(&self.root.join("transfers.db"))?;
-                let job = serde_json::from_value(request["job"].clone()).map_err(error)?;
-                store.upsert(&job).await?;
-                Ok(json!(true))
-            }
-            "transfers" => {
-                let (_, jobs) =
-                    crate::transfer_engine::TransferStore::open(&self.root.join("transfers.db"))?;
-                serde_json::to_value(jobs).map_err(error)
-            }
-            "fail_transfer" => {
-                // The engine's own failure policy applied to a stored job, as
-                // it is when a running transfer returns an error.
-                let (store, jobs) =
-                    crate::transfer_engine::TransferStore::open(&self.root.join("transfers.db"))?;
-                let id = text(&request, "id")?;
-                let mut job = jobs
-                    .into_iter()
-                    .find(|job| job.id == id)
-                    .ok_or("Transfer was not found")?;
-                let now = request["now"].as_i64().ok_or("Missing now")?;
-                crate::transfer_engine::apply_failure(
-                    &mut job,
-                    text(&request, "error")?.to_string(),
-                    now,
-                );
-                job.revision = job.revision.saturating_add(1);
-                store.upsert(&job).await?;
-                // What a part of the application waiting on this transfer
-                // would be told now.
-                let supervision = match crate::transfer_engine::supervised_outcome(&job) {
-                    None => json!("working"),
-                    Some(Ok(())) => json!("completed"),
-                    Some(Err(reason)) => json!({"stopped": reason}),
-                };
-                let mut reply = serde_json::to_value(job).map_err(error)?;
-                reply["supervision"] = supervision;
-                Ok(reply)
-            }
-            "remove_transfer" => {
-                let (store, _) =
-                    crate::transfer_engine::TransferStore::open(&self.root.join("transfers.db"))?;
-                store
-                    .delete_many(&[text(&request, "id")?.to_string()])
-                    .await?;
-                Ok(json!(true))
-            }
-            "retry_failed_upload" => {
-                let account = if request["capturedAccount"].as_bool().unwrap_or(false) {
-                    self.guard.clone().ok_or("No captured account")?
-                } else {
-                    AccountGuard::open(&self.root, Some(text(&request, "owner")?))?
-                };
-                let id = text(&request, "id")?;
-                let state = self.transfer_retry()?;
-                let result = crate::transfer_engine::retry_failed_upload(
-                    &state.store,
-                    &mut state.jobs,
-                    &mut state.pending,
-                    &mut state.prompt_tokens,
-                    &account,
-                    id,
-                    request["promptToken"].as_u64(),
-                )
-                .await?;
-                Ok(
-                    json!({"job":result.job,"retried":result.retried,"hasPromptToken":state.prompt_tokens.contains_key(id)}),
-                )
-            }
-            "claim_transfer_jobs" => {
-                let account = AccountGuard::open(&self.root, None)?;
-                let state = self.transfer_retry()?;
-                let jobs = crate::transfer_engine::claim_ready_jobs(
-                    &state.store,
-                    &mut state.jobs,
-                    &mut state.active,
-                    &account,
-                    state.limits,
-                    request["online"].as_bool().unwrap_or(true),
-                )
-                .await;
-                Ok(json!(jobs
-                    .into_iter()
-                    .filter(|job| state.active.contains_key(&job.id))
-                    .map(|job| job.id)
-                    .collect::<Vec<_>>()))
-            }
-            "fixture_transfer_limits" => {
-                let state = self.transfer_retry()?;
-                state.limits.update(
-                    request["uploads"].as_u64().ok_or("missing uploads")? as usize,
-                    request["downloads"].as_u64().ok_or("missing downloads")? as usize,
-                    request["strict"].as_bool(),
-                );
-                Ok(json!(true))
-            }
-            "transfer_activity" => {
-                let account = AccountGuard::open(&self.root, Some(text(&request, "owner")?))?;
-                let state = self.transfer_retry()?;
-                serde_json::to_value(crate::transfer_engine::activity_for_account(
-                    &account,
-                    &state.jobs,
-                )?)
-                .map_err(error)
-            }
-            "transfer_retry_snapshot" => {
-                let id = text(&request, "id")?;
-                let state = self.transfer_retry()?;
-                let job = state.jobs.get(id).ok_or("Transfer was not found")?;
-                Ok(json!({"job":job,"hasPromptToken":state.prompt_tokens.contains_key(id)}))
-            }
-            "fixture_publish_upload" => Box::pin(upload_order::publish(self, &request)).await,
-            "fixture_recover_scheduled" => upload_order::recover(self, &request).await,
-            "fixture_finish_upload" => upload_order::finish(self, &request).await,
-            "record_transfer_result" => {
-                // The controlled Telegram boundary supplies a finished result;
-                // production SQLite checkpoint/recovery behavior remains real.
-                let mut job: TransferJob =
-                    serde_json::from_value(request["job"].clone()).map_err(error)?;
-                if let Some(receipt) = request["transportResponse"].as_str() {
-                    job.apply_success(receipt);
-                }
-                let state = self.transfer_retry()?;
-                state.active.remove(&job.id);
-                let result = crate::transfer_engine::commit_result(
-                    &state.store,
-                    &mut state.jobs,
-                    &mut state.pending,
-                    job,
-                )
-                .await;
-                serde_json::to_value(result).map_err(error)
-            }
-            _ => Err("Unknown transfers E2E command".into()),
-        }
     }
 
     /// Public fixed inputs are isolated to this native fixture process.
@@ -6421,6 +4591,7 @@ impl Driver {
                 }))
             }
             Err(UploadError::Stale(reason)) => Ok(json!({"startsOver": reason})),
+            Err(UploadError::Cancelled) => Ok(json!({"cancelled": true})),
             Err(UploadError::Failed(reason)) => Err(reason),
         }
     }
@@ -6480,6 +4651,8 @@ pub async fn run() -> Result<(), String> {
     let mut driver = Driver {
         sync_app: None,
         transfer_retry: None,
+        split_uploads: HashMap::new(),
+        split_upload_history: HashMap::new(),
         video_upload: None,
         notifications: None,
         proxy_update_task: None,
@@ -6537,6 +4710,7 @@ pub async fn run() -> Result<(), String> {
         println!("{response}");
         std::io::stdout().flush().map_err(error)?;
     }
+    driver.finish_split_uploads().await;
     if let Some(app) = &driver.sync_app {
         app.state::<SyncEngine>().shutdown_and_wait().await?;
     }

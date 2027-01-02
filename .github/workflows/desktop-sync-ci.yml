@@ -6,12 +6,15 @@ on:
       - "app/**"
       - "scripts/check-test-policy.cjs"
       - "scripts/check-app-security.cjs"
+      - "scripts/check-ipc-contract.cjs"
+      - "scripts/e2e/ipc-contract.e2e.cjs"
       - "scripts/check-android-publication.cjs"
       - "scripts/*smoke*"
       - "scripts/e2e/packaged-startup.e2e.cjs"
       - "scripts/e2e/fixtures/startup-smoke-app.cjs"
       - "scripts/e2e/fixtures/startup-profile-lock.ps1"
       - "dependency-policy/android-publication-review.json"
+      - "dependency-policy/ipc-contract.json"
       - ".github/workflows/desktop-sync-ci.yml"
       - ".github/workflows/release.yml"
   push:
@@ -121,6 +124,8 @@ jobs:
           node scripts/check-rust-formatting.cjs
           node scripts/check-test-policy.cjs
           node scripts/check-app-security.cjs
+          node scripts/check-ipc-contract.cjs
+          node --test scripts/e2e/ipc-contract.e2e.cjs
           node scripts/check-android-publication.cjs --tracked-only --strict
 
       - name: Build frontend
@@ -146,9 +151,6 @@ jobs:
         run: node scripts/e2e/packaged-startup.e2e.cjs
 
       - name: Build disposable CI installers with updater archives
-        env:
-          TELEGRAM_DRIVE_SUPPORTER_SERVICE_URL: ${{ vars.SUPPORTER_SERVICE_URL }}
-          TELEGRAM_DRIVE_SUPPORTER_PUBLIC_KEY: ${{ vars.SUPPORTER_PUBLIC_KEY }}
         working-directory: app
         run: npm run tauri -- build --ci --no-sign ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
 

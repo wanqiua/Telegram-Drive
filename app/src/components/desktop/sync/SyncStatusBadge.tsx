@@ -20,7 +20,7 @@ export function SyncStatusBadge({ collapsed = false }: { collapsed?: boolean }) 
   }[state];
   const Icon = details.icon;
   return (
-    <button type="button" onClick={() => window.dispatchEvent(new CustomEvent('telegram-drive-open-settings', { detail: { tab: 'sync' } }))} className={`quiet-control flex h-8 w-full items-center ${collapsed ? 'justify-center' : 'gap-2 px-2'} text-xs ${details.className}`} title={details.label}>
+    <button type="button" onClick={() => window.dispatchEvent(new CustomEvent('telegram-drive-open-settings', { detail: { tab: 'sync' } }))} className={`quiet-control flex h-8 w-full items-center ${collapsed ? 'justify-center' : 'gap-2 px-2'} text-xs ${details.className}`} title={details.label} aria-label={details.label}>
       <Icon className={`h-4 w-4 ${state === 'syncing' ? 'animate-spin' : ''}`} />
       {!collapsed && <span>{details.label}</span>}
     </button>

@@ -1,9 +1,7 @@
 //! Filesystem commands. Keep the platform bridges here and the public IPC paths stable.
 
-use crate::crypto::registry::EncryptedFileRecord;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 use grammers_client::types::Attribute;
-use grammers_client::types::Media;
 #[cfg(not(desktop))]
 use grammers_client::InputMessage;
 use tauri::Emitter;
@@ -57,27 +55,7 @@ async fn prepare_video_upload_metadata(
     inspect_mp4_video(source_path, upload_name).await.map(Some)
 }
 
-/// Resolve only the current account's current Telegram document. Legacy registry
-/// rows have no owner/document identity and must never select cached metadata.
-pub(crate) async fn resolve_remote_envelope(
-    account: &crate::workspace::AccountGuard,
-    client: &grammers_client::Client,
-    folder_id: Option<i64>,
-    message_id: i32,
-    media: &Media,
-    caption: &str,
-) -> Result<Option<EncryptedFileRecord>, String> {
-    crate::multipart::presentation::require_ordinary(media, caption)?;
-    resolve_remote_envelope_with_probe(
-        account,
-        folder_id,
-        message_id,
-        media,
-        caption,
-        probe_tdenc2_header(account, client, media),
-    )
-    .await
-}
+pub(crate) use crate::file_service::resolve_remote_envelope;
 
 pub fn clean_android_path(raw_path: &str) -> String {
     normalize_uri_path(raw_path)
@@ -652,7 +630,7 @@ struct ProgressPayload {
 }
 
 /// How one attempt to send a file's bytes ended.
-enum SentParts {
+pub(crate) enum SentParts {
     Done {
         file: grammers_client::types::media::Uploaded,
         /// Some of the parts were sent by an earlier attempt.

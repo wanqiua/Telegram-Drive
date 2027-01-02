@@ -1,17 +1,12 @@
 import i18n from '../../../../../i18n';
-import { lazy, useCallback } from 'react';
-import { Download, Upload, Globe, RefreshCw, Folder, FolderArchive, Zap, Gauge, Sparkles, Monitor, Languages, Play, Tag } from 'lucide-react';
+import { lazy } from 'react';
+import { Upload, Download, Globe, Folder, FolderArchive, Zap, Gauge, Monitor, Languages, Play, Tag } from 'lucide-react';
 import { toast } from 'sonner';
 import { useSettings } from '../../../../../context/SettingsContext';
 import { useTranslation } from 'react-i18next';
 import { LANGUAGES, type LanguagePreference } from '../../../../../i18n/languages';
 import { SettingsRow, SettingsStepper, SettingsToggle } from '../SettingsControls';
 import { DesktopBehaviorSettings } from '../DesktopBehaviorSettings';
-import { openUrl } from '@tauri-apps/plugin-opener';
-import { isWindowsFork } from '../../../../../config/distribution';
-import { RELEASES_URL } from '../../../../../services/installationInfo';
-import { useUpdates } from '../../../../../context/UpdateContext';
-import { useMotionPolicy } from '../../../../../context/MotionContext';
 import { LazyFeatureBoundary } from '../../../../shared/LazyFeatureBoundary';
 import type { UploadDedupMode } from '../../../../../types/settings';
 import CacheSettingsSection from './CacheSettingsSection';
@@ -25,45 +20,6 @@ export default function GeneralSettingsTab({ showGeneralAdvanced, openAdvanced, 
 }) {
     const { t } = useTranslation();
     const { settings, updateSetting } = useSettings();
-    const { reducedMotion } = useMotionPolicy();
-    const {
-        checking: updateChecking,
-        available: updateAvailable,
-        version: updateVersion,
-        downloading: updateDownloading,
-        progress: updateProgress,
-        managedByPackageManager,
-        checkForUpdates,
-        downloadAndInstall,
-    } = useUpdates();
-
-    const handleCheckForUpdates = useCallback(async () => {
-        if (isWindowsFork) {
-            try {
-                await openUrl(RELEASES_URL);
-            } catch {
-                toast.error(t('common.operation_failed'));
-            }
-            return;
-        }
-        const result = await checkForUpdates();
-        if (result.error) {
-            if (result.error.includes('dev') || result.error.includes('no current version')) {
-                toast.info(t('settings.update_prod_only_toast'));
-            } else {
-                toast.error(t('settings.update_check_failed_toast', { error: result.error }));
-            }
-        } else if (result.version) {
-            toast.success(t('settings.update_available_toast', { version: result.version }));
-        } else {
-            toast.success(t('settings.latest_version_toast'));
-        }
-    }, [checkForUpdates, t]);
-
-    const handleInstallUpdate = useCallback(async () => {
-        const result = await downloadAndInstall();
-        if (result.error) toast.error(t('settings.update_failed_toast', { error: result.error }));
-    }, [downloadAndInstall, t]);
 
     return (
         <div className="w-full space-y-6">
@@ -165,7 +121,7 @@ export default function GeneralSettingsTab({ showGeneralAdvanced, openAdvanced, 
             </section>
 
             {!showGeneralAdvanced && (
-                <button type="button" onClick={openAdvanced} className="quiet-surface flex w-full items-center justify-between p-4 text-start hover:border-app-accent/30 hover:bg-app-hover"><span><strong className="block text-sm text-app-text">{i18n.t('ui_copy.advanced_settings')}</strong><span className="mt-1 block text-xs text-app-text-secondary">REST API, WebDAV, proxy, VPN, and network tuning</span></span><Gauge className="h-5 w-5 text-app-accent" /></button>
+                <button type="button" onClick={openAdvanced} className="quiet-surface flex w-full items-center justify-between p-4 text-start hover:border-app-accent/30 hover:bg-app-hover"><span><strong className="block text-sm text-app-text">{i18n.t('ui_copy.advanced_settings')}</strong><span className="mt-1 block text-xs text-app-text-secondary">{t('settings.advanced_summary')}</span></span><Gauge className="h-5 w-5 text-app-accent" /></button>
             )}
 
             {showGeneralAdvanced && (
@@ -175,58 +131,6 @@ export default function GeneralSettingsTab({ showGeneralAdvanced, openAdvanced, 
             )}
             <CacheSettingsSection />
 
-            {/* Updates Section */}
-            <section className="space-y-3">
-                <h3 className="text-xs font-semibold text-telegram-subtext uppercase tracking-wider flex items-center gap-2">
-                    <Sparkles className="w-3.5 h-3.5" />
-                    {t('settings.updates')}
-                </h3>
-
-                <div className="p-3 rounded-lg bg-telegram-hover/50 space-y-3">
-                    <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                            <Download className="w-4 h-4 text-telegram-subtext" />
-                            <div>
-                                <p className="text-sm text-telegram-text font-medium">{t('settings.check_for_updates')}</p>
-                                <p className="text-xs text-telegram-subtext">
-                                    {isWindowsFork ? new URL(RELEASES_URL).host : updateVersion ? t('settings.update_available', { version: updateVersion }) : t('settings.check_updates_desc')}
-                                </p>
-                            </div>
-                        </div>
-                        {updateAvailable && !updateDownloading ? (
-                            <button
-                                onClick={handleInstallUpdate}
-                                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-app-accent text-app-accent-contrast hover:bg-app-accent-hover transition"
-                            >
-                                <Download className="w-3 h-3" />
-                                {managedByPackageManager ? t('files.open') : t('settings.update_restart')}
-                            </button>
-                        ) : updateDownloading ? (
-                            <div className="flex items-center gap-2">
-                                <RefreshCw className="w-3.5 h-3.5 text-telegram-primary animate-spin" />
-                                <span className="text-xs text-telegram-primary font-mono">{updateProgress}%</span>
-                            </div>
-                        ) : (
-                            <button
-                                onClick={handleCheckForUpdates}
-                                disabled={updateChecking}
-                                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-telegram-primary/10 text-telegram-primary hover:bg-telegram-primary/20 transition disabled:opacity-50"
-                            >
-                                <RefreshCw className={`w-3 h-3 ${updateChecking ? 'animate-spin' : ''}`} />
-                                {updateChecking ? t('settings.checking') : t('settings.check_now')}
-                            </button>
-                        )}
-                    </div>
-                    {updateDownloading && (
-                        <div className="w-full h-1.5 bg-telegram-border rounded-full overflow-hidden">
-                            <div
-                                className="h-full bg-app-accent rounded-full"
-                                style={{ width: `${updateProgress}%`, transition: reducedMotion ? 'none' : 'width 120ms linear' }}
-                            />
-                        </div>
-                    )}
-                </div>
-            </section>
         </div>
     );
 }

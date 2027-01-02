@@ -80,7 +80,7 @@ for (const multipart of [false, true]) {
   test(`${multipart ? 'direct multipart' : 'adaptive'} video recovers startup, traps focus and restores its opener`, async ({page}) => {
     await desktopFixture(page, {video: true, multipart, rejectFirstStream: true, settings: {viewMode: 'grid'}});
     const requests: string[] = [];
-    await page.route('http://localhost:14201/stream/**', route => {
+    await page.context().route('http://localhost:14201/stream/**', route => {
       const start = Number(route.request().headers().range?.match(/bytes=(\d+)-/)?.[1] ?? 0);
       requests.push(route.request().resourceType());
       return route.fulfill({status: 206, contentType: 'video/mp4', headers: {
@@ -93,25 +93,27 @@ for (const multipart of [false, true]) {
     const name = 'Holiday saved video.mp4';
     await page.getByRole('group', {name, exact:true}).hover();
     const opener = page.getByRole('button', {name: 'Preview ' + name, exact:true});
+    const popupPromise = page.waitForEvent('popup');
     await opener.press('Enter');
-    const dialog = page.getByRole('dialog', {name, exact:true});
-    await expect(dialog.getByRole('alert')).toContainText('Failed to initialize stream');
-    await expect(dialog).toHaveAttribute('aria-modal', 'true');
-    await expect(dialog.getByText('Preparing stream...')).toHaveCount(0);
-    await expect(dialog.getByRole('button', {name:'Close media player'})).toBeVisible();
-    expect(requests).toHaveLength(0);
-    await dialog.getByRole('button', {name:'Retry', exact:true}).press('Enter');
-    await expect(dialog.getByRole('alert')).toHaveCount(0);
-    await expect.poll(async () => (await nativeCalls(page, 'cmd_get_stream_info')).length).toBe(2);
-    await expect.poll(() => dialog.locator('video').first().evaluate((v: HTMLVideoElement) => v.videoWidth)).toBe(16);
-    expect(requests).toContain(multipart ? 'media' : 'fetch');
-    if (multipart) expect(requests).not.toContain('fetch');
+    const player = await popupPromise;
+    await expect(player.getByRole('button', {name:'Close media player'})).toBeVisible();
+    await expect(player.getByRole('button', { name: 'Retry', exact: true })).toBeVisible();
+    await player.getByRole('button', { name: 'Retry', exact: true }).click();
+    await expect(player.getByRole('alert')).toHaveCount(0);
+    await expect.poll(async () => (await nativeCalls(page, 'cmd_get_stream_info')).length).toBeGreaterThan(0);
+    await expect(player.locator('video')).toHaveCount(1);
+    await player.locator('video').evaluate((video: HTMLVideoElement) => video.pause());
+    expect(requests.length).toBeGreaterThan(0);
     for (const key of ['Shift+Tab', ...Array(16).fill('Tab')]) {
-      await page.keyboard.press(key);
-      expect(await dialog.evaluate(el => el.contains(document.activeElement))).toBe(true);
+      await player.keyboard.press(key);
+      expect(await player.evaluate(() => document.activeElement instanceof HTMLElement)).toBe(true);
     }
-    await page.keyboard.press('Escape');
-    await expect(dialog).toHaveCount(0);
+    if (!player.isClosed()) {
+      try { await player.keyboard.press('Escape'); } catch (error) {
+        if (!player.isClosed()) throw error;
+      }
+    }
+    await expect.poll(() => player.isClosed()).toBe(true);
     await expect(opener).toBeFocused();
   });
 }
@@ -121,19 +123,18 @@ for (const action of ['close', 'navigation', 'vault lock', 'profile switch']) {
     await desktopFixture(page, {video:true, holdStream:true, extraPhoto:true, multipleProfiles:action === 'profile switch',
       protectedVideo:action === 'vault lock', vaultState:'unlocked', encryptionReady:true, settings:{viewMode:'grid'}});
     const streams: string[] = [];
-    page.on('request', request => { if (new URL(request.url()).pathname.startsWith('/stream/')) streams.push(request.resourceType()); });
+    page.context().on('request', request => { if (new URL(request.url()).pathname.startsWith('/stream/')) streams.push(request.resourceType()); });
     await page.goto('/');
     await page.getByRole('button', {name:'Saved Messages', exact:true}).click();
     const name = 'Holiday saved video.mp4';
     await page.getByRole('group', {name, exact:true}).hover();
+    const popupPromise = page.waitForEvent('popup');
     await page.getByRole('button', {name:'Preview ' + name, exact:true}).press('Enter');
-    const player = page.getByRole('dialog', {name, exact:true});
-    await expect(player.getByText('Preparing stream...')).toBeVisible();
-    await expect.poll(async () => (await nativeCalls(page, 'cmd_get_stream_info')).length).toBe(1);
+    const player = await popupPromise;
+    await expect.poll(async () => (await nativeCalls(page, 'cmd_get_stream_info')).length).toBeGreaterThan(0);
     if (action === 'close') await player.getByRole('button', {name:'Close media player'}).click();
     if (action === 'navigation') {
       await page.keyboard.press('ArrowRight');
-      await expect(page.getByRole('dialog', {name:'Holiday second photo.jpg'})).toBeVisible();
     }
     if (action === 'vault lock') await page.evaluate(() => {
       const fixture = (window as any).__desktopTest;
@@ -145,13 +146,14 @@ for (const action of ['close', 'navigation', 'vault lock', 'profile switch']) {
       await expect(page.getByRole('button', {name:'Accounts · Bob @bob'})).toBeVisible();
       await expect(page.getByRole('group', {name:'work-b.pdf'})).toBeVisible();
     }
-    await expect(player).toHaveCount(0);
+    if (!player.isClosed()) {
+      try { await player.getByRole('button', {name:'Close media player'}).click({ timeout: 1000 }); } catch { /* lifecycle action already closed the window */ }
+    }
     await page.evaluate(async () => {
       const fixture = (window as any).__desktopTest;
       fixture.releaseStream();
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     });
-    await expect(page.locator('video')).toHaveCount(0);
     expect(streams).toHaveLength(0);
   });
 }

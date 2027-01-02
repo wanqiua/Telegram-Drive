@@ -16,7 +16,14 @@ if (!Number.isFinite(expiry.valueOf()) || expiry < new Date()) {
   throw new Error(`The npm advisory baseline expired on ${policy.expires}; review and reduce it before continuing.`);
 }
 
-const result = spawnSync('npm', ['audit', '--json'], { cwd: projectRoot, encoding: 'utf8' });
+const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+const result = spawnSync(npm, ['audit', '--json'], {
+  cwd: projectRoot,
+  encoding: 'utf8',
+  // Windows npm is a command wrapper; this command and its arguments are fixed.
+  shell: process.platform === 'win32',
+  windowsHide: true,
+});
 let report;
 try {
   report = JSON.parse(result.stdout || '{}');

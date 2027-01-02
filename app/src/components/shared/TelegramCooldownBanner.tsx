@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { isTauri } from '@tauri-apps/api/core';
 import { Clock3 } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 
 interface CooldownPayload {
     operation: string;
@@ -11,6 +12,7 @@ interface CooldownPayload {
 }
 
 export function TelegramCooldownBanner() {
+    const { t } = useTranslation();
     const [cooldown, setCooldown] = useState<CooldownPayload | null>(null);
     const [now, setNow] = useState(() => Date.now());
 
@@ -48,7 +50,7 @@ export function TelegramCooldownBanner() {
     return (
         <div className="fixed left-1/2 top-3 z-[240] flex -translate-x-1/2 items-center gap-2 rounded-full border border-app-warning/25 bg-app-surface-raised px-4 py-2 text-sm text-app-text shadow-xl" role="status" aria-live="polite">
             <Clock3 className="h-4 w-4 text-app-warning" />
-            <span>Telegram is cooling down. {cooldown.operation} resumes automatically in <strong className="tabular-nums">{remaining}s</strong>.</span>
+            <span>{t('ui_copy.cooldown_notice', { operation: cooldown.operation, seconds: remaining })}</span>
         </div>
     );
 }

@@ -37,8 +37,8 @@ impl fmt::Debug for ProxyConfig {
 impl Default for ProxyConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
-            proxy_type: "socks5".into(),
+            enabled: true,
+            proxy_type: "system".into(),
             host: String::new(),
             port: 1080,
             username: String::new(),
@@ -172,6 +172,7 @@ pub struct NetworkConfig {
     pub pacer: crate::traffic::Pacer,
     updates: std::sync::Mutex<()>,
     bridge_handle: std::sync::Mutex<Option<HttpProxyBridge>>,
+    system_route: RwLock<Option<ProxyConfig>>,
 }
 
 impl NetworkConfig {
@@ -182,6 +183,7 @@ impl NetworkConfig {
             pacer: crate::traffic::Pacer::default(),
             updates: std::sync::Mutex::new(()),
             bridge_handle: std::sync::Mutex::new(None),
+            system_route: RwLock::new(None),
         }
     }
 
@@ -192,6 +194,7 @@ impl NetworkConfig {
             pacer: crate::traffic::Pacer::default(),
             updates: std::sync::Mutex::new(()),
             bridge_handle: std::sync::Mutex::new(None),
+            system_route: RwLock::new(None),
         }
     }
 
@@ -257,9 +260,15 @@ impl NetworkConfig {
         if let Some(value) = proposed {
             snapshot.proxy.password = value.unwrap_or_default().to_owned();
         }
-        let replace_bridge = snapshot.proxy != previous_proxy;
+        let route = Self::resolve_route(&snapshot.proxy)?;
+        let replace_bridge = snapshot.proxy != previous_proxy
+            || route != *self.system_route.read().unwrap_or_else(|e| e.into_inner());
         let prepared_bridge = if replace_bridge {
-            HttpProxyBridge::prepare(&snapshot.proxy)?
+            route
+                .as_ref()
+                .map(HttpProxyBridge::prepare)
+                .transpose()?
+                .flatten()
         } else {
             None
         };
@@ -301,6 +310,7 @@ impl NetworkConfig {
                 .unwrap_or_else(|error| error.into_inner()) = prepared_bridge;
         }
         *proxy = snapshot.proxy;
+        *self.system_route.write().unwrap_or_else(|e| e.into_inner()) = route;
         *vpn = snapshot.vpn;
         drop(vpn);
         drop(proxy);
@@ -337,20 +347,25 @@ impl NetworkConfig {
     }
 
     pub fn effective_proxy_url(&self) -> Option<String> {
-        let proxy = self.proxy.read().unwrap_or_else(|e| e.into_inner());
+        let proxy = self.active_proxy()?;
         if !proxy.enabled || proxy.host.is_empty() {
             return None;
         }
+        let host = if proxy.host.contains(':') && !proxy.host.starts_with('[') {
+            format!("[{}]", proxy.host)
+        } else {
+            proxy.host.clone()
+        };
         if proxy.proxy_type == "socks5" {
             if !proxy.username.is_empty() {
                 let encoded_user = urlencoding::encode(&proxy.username);
                 let encoded_pass = urlencoding::encode(&proxy.password);
                 Some(format!(
                     "socks5://{}:{}@{}:{}",
-                    encoded_user, encoded_pass, proxy.host, proxy.port
+                    encoded_user, encoded_pass, host, proxy.port
                 ))
             } else {
-                Some(format!("socks5://{}:{}", proxy.host, proxy.port))
+                Some(format!("socks5://{}:{}", host, proxy.port))
             }
         } else if proxy.proxy_type == "http" || proxy.proxy_type == "https" {
             let guard = self.bridge_handle.lock().unwrap_or_else(|e| e.into_inner());
@@ -371,18 +386,77 @@ impl NetworkConfig {
             .updates
             .lock()
             .map_err(|_| "Network settings unavailable")?;
-        let route = HttpProxyBridge::prepare(
-            &self
-                .proxy
-                .read()
-                .map_err(|_| "Proxy settings unavailable")?
-                .clone(),
-        )?;
+        let proxy = self
+            .proxy
+            .read()
+            .map_err(|_| "Proxy settings unavailable")?
+            .clone();
+        let resolved = Self::resolve_route(&proxy)?;
+        let route = resolved
+            .as_ref()
+            .map(HttpProxyBridge::prepare)
+            .transpose()?
+            .flatten();
+        *self
+            .system_route
+            .write()
+            .map_err(|_| "System proxy unavailable")? = resolved;
         *self
             .bridge_handle
             .lock()
             .map_err(|_| "Proxy bridge unavailable")? = route;
         Ok(())
+    }
+
+    /// Ensure the configured bridge is available without rotating credentials
+    /// when the effective route is already running.
+    pub fn ensure_http_bridge(&self) -> Result<(), String> {
+        let proxy = self
+            .proxy
+            .read()
+            .map_err(|_| "Proxy settings unavailable")?
+            .clone();
+        let resolved = Self::resolve_route(&proxy)?;
+        let current = self.system_route.read().unwrap_or_else(|e| e.into_inner());
+        let bridge_ready = !resolved
+            .as_ref()
+            .is_some_and(|p| matches!(p.proxy_type.as_str(), "http" | "https"))
+            || self
+                .bridge_handle
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_some();
+        if resolved == *current && bridge_ready {
+            return Ok(());
+        }
+        drop(current);
+        self.start_http_bridge()
+    }
+
+    fn resolve_route(proxy: &ProxyConfig) -> Result<Option<ProxyConfig>, String> {
+        if !proxy.enabled {
+            return Ok(None);
+        }
+        if proxy.proxy_type == "system" {
+            crate::system_proxy::discover()
+        } else {
+            Ok(Some(proxy.clone()))
+        }
+    }
+
+    pub fn active_proxy(&self) -> Option<ProxyConfig> {
+        let proxy = self.proxy.read().unwrap_or_else(|e| e.into_inner());
+        if !proxy.enabled {
+            return None;
+        }
+        if proxy.proxy_type == "system" {
+            self.system_route
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+        } else {
+            Some(proxy.clone())
+        }
     }
 
     pub fn stop_http_bridge(&self) {
@@ -450,15 +524,20 @@ impl NetworkConfig {
 
     /// Whether proxy is active and has a valid host.
     pub fn is_proxy_active(&self) -> bool {
-        let proxy = self.proxy.read().unwrap_or_else(|e| e.into_inner());
-        proxy.enabled && !proxy.host.is_empty()
+        self.active_proxy()
+            .is_some_and(|proxy| !proxy.host.is_empty())
     }
 
     /// Get proxy address as "host:port" if active.
     pub fn proxy_addr(&self) -> Option<String> {
-        let proxy = self.proxy.read().unwrap_or_else(|e| e.into_inner());
+        let proxy = self.active_proxy()?;
         if proxy.enabled && !proxy.host.is_empty() {
-            Some(format!("{}:{}", proxy.host, proxy.port))
+            let host = if proxy.host.contains(':') && !proxy.host.starts_with('[') {
+                format!("[{}]", proxy.host)
+            } else {
+                proxy.host
+            };
+            Some(format!("{}:{}", host, proxy.port))
         } else {
             None
         }
@@ -551,6 +630,13 @@ pub fn load_network_config_at(
             vpn: VpnConfig::default(),
         },
     };
+
+    if !snapshot.proxy.enabled
+        && snapshot.proxy.host.is_empty()
+        && snapshot.proxy.proxy_type == "socks5"
+    {
+        snapshot.proxy = ProxyConfig::default();
+    }
 
     // Keep the original route usable until a legacy conflict can be resolved
     // explicitly. Never overwrite a different secure credential during startup.

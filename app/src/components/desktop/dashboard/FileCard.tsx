@@ -12,6 +12,7 @@ import { useCachedVariants } from '../../../hooks/useCachedVariants';
 import { VideoMetaBadge } from '../../shared/VideoMetaBadge';
 import { Skeleton } from '../../ui';
 import { EncryptionBadge } from '../../shared/EncryptionBadge';
+import { FileTags } from '../../shared/FileTags';
 import { describeFileActions } from './fileActionDescriptors';
 import i18n from '../../../i18n';
 
@@ -28,7 +29,7 @@ interface FileCardProps {
     activeFolderId?: number | null;
     height?: number;
     onToggleSelection?: () => void;
-    selectedIds?: number[];
+    dragIds: number[];
     disableDrag?: boolean;
 }
 
@@ -39,7 +40,7 @@ function hasThumbnail(filename: string): boolean {
 }
 
 
-export function FileCard({ file, onDelete, onDownload, onPreview, onShare, isSelected, onClick, onDoubleClick, onContextMenu, activeFolderId, height, onToggleSelection, selectedIds, disableDrag = false }: FileCardProps) {
+export function FileCard({ file, onDelete, onDownload, onPreview, onShare, isSelected, onClick, onDoubleClick, onContextMenu, activeFolderId, height, onToggleSelection, dragIds, disableDrag = false }: FileCardProps) {
     useTranslation();
     const name = sanitizeDisplayName(file.name);
     const sourceFolderId = sourceFolder(file, activeFolderId ?? null);
@@ -48,12 +49,17 @@ export function FileCard({ file, onDelete, onDownload, onPreview, onShare, isSel
     const { isFolder } = actions;
     const [cachedImage, setThumbnail] = useState<string | null>(null);
     const thumbnail = file.is_multipart ? null : cachedImage;
-    const showParts = file.is_multipart && file.part_count
-        && (file.encryption_state === 'plain' || file.encryption_state === 'encrypted_unlocked');
+    const splitPartCount = file.split_media?.parts?.length ?? 0;
+    const showParts = Boolean(
+        (file.is_multipart && file.part_count
+            && (file.encryption_state === 'plain' || file.encryption_state === 'encrypted_unlocked'))
+        || splitPartCount >= 2,
+    );
+    const displayPartCount = file.is_multipart ? file.part_count : splitPartCount;
     const previewName = file.is_multipart ? '' : file.name;
     const [thumbnailLoading, setThumbnailLoading] = useState(false);
     const [thumbnailReady, setThumbnailReady] = useState(false);
-    const fileIds = selectedIds?.includes(file.id) ? selectedIds : [file.id];
+    const fileIds = isSelected ? dragIds : [file.id];
     const {
         attributes,
         listeners,
@@ -70,7 +76,7 @@ export function FileCard({ file, onDelete, onDownload, onPreview, onShare, isSel
         active: dragActive,
     } = useDroppable({
         id: `content-folder-${file.id}`,
-        disabled: !isFolder,
+        disabled: !isFolder || disableDrag,
         data: { kind: 'content-folder', folderId: file.id },
     });
     const setNodeRef = useCallback((node: HTMLDivElement | null) => {
@@ -131,7 +137,7 @@ export function FileCard({ file, onDelete, onDownload, onPreview, onShare, isSel
             aria-label={name}
             onContextMenu={onContextMenu}
             onClick={onClick}
-            onDoubleClick={onDoubleClick}
+            onDoubleClick={event => { if (!(event.target as HTMLElement).closest('button')) onDoubleClick?.(event); }}
         >
             <div
                 className={`group relative h-full w-full min-w-0 cursor-pointer overflow-hidden rounded-container border transition-[border-color,background-color,box-shadow]
@@ -174,7 +180,7 @@ export function FileCard({ file, onDelete, onDownload, onPreview, onShare, isSel
                 {/* Selection Checkmark */}
                 <button
                     type="button"
-                    aria-label={isSelected ? `Deselect ${name}` : `Select ${name}`}
+                    aria-label={isSelected ? i18n.t('ui_copy.deselect_file_label', { name }) : i18n.t('ui_copy.select_file_label', { name })}
                     aria-pressed={isSelected}
                     disabled={!onToggleSelection}
                     onClick={(e) => {
@@ -189,12 +195,13 @@ export function FileCard({ file, onDelete, onDownload, onPreview, onShare, isSel
                 {/* File info overlay at bottom */}
                 <div className={`file-card-info absolute inset-x-0 bottom-0 z-[1] min-h-12 overflow-hidden px-2.5 py-2 ${thumbnail ? 'text-white' : 'text-app-text'}`}>
                     <h2 className="block w-full min-w-0 truncate text-ui font-medium" title={name}><bdi dir="auto">{name}</bdi></h2>
+                    <FileTags tags={file.tags}/>
                     <div className="file-card-metadata mt-0.5 flex h-4 w-full min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap">
                         <p className={`shrink-0 text-metadata ${thumbnail ? 'text-white/70' : 'text-app-text-secondary'}`}>{file.is_multipart && !showParts ? 'TDMP1' : file.sizeStr}</p>
                         <EncryptionBadge state={file.encryption_state ?? 'plain'} className="shrink-0" />
                         {showParts ? (
                             <span className="shrink-0 rounded bg-app-accent/10 px-1 text-badge font-medium text-app-accent">
-                                {i18n.t('files.multipart_count', { count: file.part_count })}
+                                {i18n.t('files.multipart_count', { count: displayPartCount })}
                             </span>
                         ) : null}
                         {!file.is_multipart && <VideoMetaBadge metadata={videoMeta} isLoading={videoMetaLoading} />}

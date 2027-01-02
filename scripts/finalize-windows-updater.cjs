@@ -108,7 +108,7 @@ async function main() {
     throw new Error('Expected exactly one normalized Windows x64 installer and its updater signature.');
   }
   const sidecar = readSmallFile(installer + '.sig', 8192);
-  await verifyInstaller(installer, config.plugins.updater.pubkey, sidecar, version, nativeName);
+  await verifyInstaller(installer, require('./release-signing.cjs').releasePublicKey(), sidecar, version, nativeName);
 
   if (verifyOnly) { console.log('Verified final Windows installer bytes without changing the updater index.'); return; }
   const entry = { url: baseUrl + filename, signature: sidecar };

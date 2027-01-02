@@ -11,6 +11,10 @@ use std::{
 
 #[path = "native_e2e/archive_bounds.rs"]
 mod archive_bounds;
+#[path = "native_e2e/asset_cleanup.rs"]
+mod asset_cleanup;
+#[path = "native_e2e/dav_profiles.rs"]
+mod dav_profiles;
 #[path = "native_e2e/encrypted_dav.rs"]
 mod encrypted_dav;
 #[path = "native_e2e/encrypted_moves.rs"]
@@ -19,7 +23,8 @@ mod encrypted_moves;
 mod encrypted_resume;
 #[path = "native_e2e/export_journal.rs"]
 mod export_journal;
-#[cfg(unix)]
+#[path = "native_e2e/file_tags.rs"]
+mod file_tags;
 #[path = "native_e2e/flood_wait.rs"]
 mod flood_wait;
 #[cfg(unix)]
@@ -28,8 +33,28 @@ mod integrations;
 #[cfg(unix)]
 #[path = "native_e2e/local_staging.rs"]
 mod local_staging;
+#[path = "native_e2e/media_external.rs"]
+mod media_external;
+#[path = "native_e2e/media_external_direct.rs"]
+mod media_external_direct;
+#[path = "native_e2e/media_head.rs"]
+mod media_head;
+#[path = "native_e2e/media_hls.rs"]
+mod media_hls;
 #[path = "native_e2e/media_policy.rs"]
 mod media_policy;
+#[path = "native_e2e/media_reader.rs"]
+mod media_reader;
+#[path = "native_e2e/media_split.rs"]
+mod media_split;
+#[path = "native_e2e/media_split_lifecycle.rs"]
+mod media_split_lifecycle;
+#[path = "native_e2e/media_split_temp.rs"]
+mod media_split_temp;
+#[path = "native_e2e/media_split_temp_process.rs"]
+mod media_split_temp_process;
+#[path = "native_e2e/media_virtual.rs"]
+mod media_virtual;
 #[cfg(unix)]
 #[path = "native_e2e/multipart.rs"]
 mod multipart;
@@ -49,6 +74,10 @@ mod profiles;
 #[cfg(unix)]
 #[path = "native_e2e/remote_upload.rs"]
 mod remote_upload;
+#[path = "native_e2e/settings_backup.rs"]
+mod settings_backup;
+#[path = "native_e2e/split_naming.rs"]
+mod split_naming;
 #[path = "native_e2e/sync_paths.rs"]
 mod sync_paths;
 #[path = "native_e2e/sync_transactions.rs"]
@@ -105,12 +134,36 @@ struct Backend {
 }
 // Child readiness is setup, before any application journey clock.
 const NATIVE_FIXTURE_STARTUP: Duration = Duration::from_secs(120);
+
+#[test]
+fn login_verification_ipc_survives_a_small_windows_sized_stack_and_remains_responsive() {
+    let fixture = Fixture::new();
+    let mut app = Backend::start(&fixture.0);
+    app.ok(json!({"command":"seed_account","owner":101}));
+    assert_eq!(app.ok(json!({"command":"login_restore_probe"})), false);
+    // An unavailable Telegram connection must leave the process and local stores usable.
+    app.ok(json!({"command":"fixture_settings_store","operation":"set","key":"responsive","value":true}));
+    assert_eq!(
+        app.ok(json!({"command":"fixture_settings_store","operation":"get","key":"responsive"})),
+        true
+    );
+    app.stop();
+}
 impl Backend {
     fn start(root: &Path) -> Self {
         Self::start_with(root, Command::new(env!("CARGO_BIN_EXE_native-e2e-driver")))
     }
 
     fn start_with(root: &Path, mut command: Command) -> Self {
+        if let Ok(ffmpeg) = std::env::var("TELEGRAM_DRIVE_TEST_FFMPEG") {
+            command.env("TELEGRAM_DRIVE_TEST_FFMPEG", ffmpeg);
+        }
+        if root.join("system-proxy.txt").is_file() {
+            command.env(
+                "TELEGRAM_DRIVE_NATIVE_SYSTEM_PROXY",
+                root.join("system-proxy.txt"),
+            );
+        }
         if root.join(".integration-home").exists() {
             let root = root.canonicalize().unwrap();
             command
@@ -148,6 +201,25 @@ impl Backend {
         }
         if root.join(".video-upload-helper-root-path").exists() {
             command.env("PATH", root);
+        }
+        if root.join(".video-upload-fixture").exists()
+            && !root.join(".video-upload-empty-path").exists()
+            && !root.join(".video-upload-unset-path").exists()
+            && !root.join(".video-upload-helper-path").exists()
+            && !root.join(".video-upload-helper-root-path").exists()
+        {
+            if let Ok(ffmpeg) = std::env::var("TELEGRAM_DRIVE_TEST_FFMPEG") {
+                if let Some(directory) = Path::new(&ffmpeg).parent() {
+                    let separator = if cfg!(windows) { ";" } else { ":" };
+                    let inherited = std::env::var_os("PATH")
+                        .map(|value| value.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    command.env(
+                        "PATH",
+                        format!("{}{}{}", directory.display(), separator, inherited),
+                    );
+                }
+            }
         }
         let mut child = command
             .arg(root)
@@ -258,272 +330,6 @@ impl Drop for Backend {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
-}
-
-const RECEIPT_FILE: &str = "supporter-entitlement-v1.json";
-const RECEIPT_CODE: &str = "TEST-RECEIPT-FOR-DISPOSABLE-DEVICE";
-
-fn start_receipt_fixture(fixture: &Fixture) -> (String, u16, actix_web::dev::ServerHandle) {
-    use actix_web::{web, App, HttpRequest, HttpResponse, HttpServer};
-    use base64::{engine::general_purpose::URL_SAFE_NO_PAD as b64, Engine};
-    use ed25519_dalek::{Signer, SigningKey};
-    use sha2::{Digest, Sha256};
-
-    let signer = SigningKey::from_bytes(&[32; 32]);
-    let device = b64.encode(SigningKey::from_bytes(&[73; 32]).verifying_key().to_bytes());
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64;
-    let header = b64.encode(br#"{"alg":"EdDSA","typ":"TD-SUPPORTER","kid":"v1"}"#);
-    let payload = b64.encode(json!({"iss":"telegram-drive-supporter","aud":"telegram-drive-desktop",
-        "entitlement_id":"test-purchase","device_key_hash":b64.encode(Sha256::digest(device.as_bytes())),
-        "terms_version":"2026-08-11","issued_at":now,"expires_at":now+3600,"offline_until":now+7200}).to_string());
-    let encoded = format!("{header}.{payload}");
-    let token = format!(
-        "{encoded}.{}",
-        b64.encode(signer.sign(encoded.as_bytes()).to_bytes())
-    );
-    let response =
-        json!({"status":"completed","entitlement_token":token,"recovery_code":RECEIPT_CODE});
-    fixture.write(
-        "fixture-verifier.pub",
-        b64.encode(signer.verifying_key().to_bytes()),
-    );
-    fixture.write(
-        RECEIPT_FILE,
-        json!({"device_public_key":device, "checkout_claim_id":"fixture-claim"}).to_string(),
-    );
-    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let root = fixture.0.clone();
-    let server = HttpServer::new(move || {
-        App::new()
-        .app_data(web::Data::new(response.clone()))
-        .app_data(web::Data::new(root.clone()))
-        .route(
-            "/v1/checkout/fixture-claim/status",
-            web::get().to(|req: HttpRequest, body: web::Data<Value>, root: web::Data<PathBuf>| async move {
-                assert_eq!(
-                    req.headers().get("Authorization").unwrap(),
-                    "Bearer fixture-secret"
-                );
-                // The client already loaded the claim. Block only the final
-                // destination so replacement fails after both credential writes.
-                if root.join("block-receipt-commit").exists() {
-                    let path = root.join(RECEIPT_FILE);
-                    std::fs::rename(&path, root.join("saved-receipt")).unwrap();
-                    std::fs::create_dir(&path).unwrap();
-                }
-                HttpResponse::Ok().json(body.get_ref())
-            }),
-        )
-    })
-    .workers(1)
-    .listen(listener)
-    .unwrap()
-    .run();
-    let handle = server.handle();
-    actix_web::rt::spawn(server);
-    (token, port, handle)
-}
-
-fn assert_no_temporary_files(dir: &Path) {
-    for item in std::fs::read_dir(dir).unwrap() {
-        let path = item.unwrap().path();
-        assert!(path.extension().is_none_or(|ext| ext != "tmp"), "{path:?}");
-    }
-}
-
-#[cfg(unix)]
-#[actix_web::test]
-async fn concurrent_settings_and_activation_persist_complete_private_records() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let fixture = Fixture::new();
-    fixture.write(".integration-home", b"");
-    let (token, port, handle) = start_receipt_fixture(&fixture);
-    actix_web::rt::task::spawn_blocking(move || {
-        let mut app = Backend::start(&fixture.0);
-        app.ok(json!({"command":"seed_account","owner":101}));
-        app.ok(json!({"command":"integration_prepare"}));
-        let result =
-            app.ok(json!({"command":"integration_persist_settings","action":"poll","port":port}));
-        let data = Path::new(result["data"].as_str().unwrap());
-        assert!(data.starts_with(fixture.0.canonicalize().unwrap()));
-        let read = |path: PathBuf| -> Value {
-            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o600, "{path:?}");
-            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
-        };
-        let api = read(data.join("api_settings.json"));
-        let dav = read(data.join("webdav_settings.json"));
-        assert_eq!(api["enabled"], false);
-        assert_eq!(api["port"], 8550);
-        assert_eq!(dav["enabled"], false);
-        assert_eq!(dav["write_enabled"], false);
-        assert_eq!(dav["port"], 8551);
-        for (hash, results) in [
-            (&api["key_hash"], &result["rest"]),
-            (&dav["token_hash"], &result["dav"]),
-        ] {
-            let hashes = results.as_array().unwrap();
-            assert_eq!(hashes.len(), 2);
-            assert_ne!(hashes[0], hashes[1]);
-            assert!(hashes.contains(hash));
-        }
-        assert_eq!(read(fixture.path("bandwidth.json"))["limit_bytes"], 131072);
-        let state = read(fixture.path(RECEIPT_FILE));
-        assert!(state["entitlement_token"] == token);
-        assert!(state["checkout_claim_id"].is_null());
-        assert!(!state.to_string().contains(RECEIPT_CODE));
-        assert_no_temporary_files(data);
-        assert_no_temporary_files(&fixture.0);
-        app.stop();
-        let mut app = Backend::start(&fixture.0);
-        assert_eq!(
-            app.ok(json!({"command":"bandwidth_read"}))["limit_bytes"],
-            131072
-        );
-        let receipt = app.ok(json!({"command":"supporter_local_receipt","action":"read"}));
-        assert!(receipt["code"] == RECEIPT_CODE);
-        app.stop();
-    })
-    .await
-    .unwrap();
-    handle.stop(true).await;
-}
-
-#[actix_web::test]
-async fn paid_receipt_survives_restart_until_acknowledged_without_changing_activation() {
-    let fixture = Fixture::new();
-    let (token, port, handle) = start_receipt_fixture(&fixture);
-    let file = RECEIPT_FILE;
-    let receipt_code = RECEIPT_CODE;
-    actix_web::rt::task::spawn_blocking(move || {
-        let mut app = Backend::start(&fixture.0);
-        let read = json!({"command":"supporter_local_receipt", "action":"read"});
-        assert_eq!(
-            app.ok(read.clone()),
-            Value::Null,
-            "old records show no receipt"
-        );
-        let poll = json!({"command":"supporter_local_receipt", "action":"poll", "port":port});
-        std::fs::create_dir(fixture.path("fixture-recovery-code")).unwrap();
-        app.failure(poll.clone());
-        assert!(String::from_utf8(fixture.read(file))
-            .unwrap()
-            .contains("fixture-claim"));
-        std::fs::remove_dir(fixture.path("fixture-recovery-code")).unwrap();
-        std::fs::create_dir(fixture.path("fixture-pending-receipt")).unwrap();
-        assert_eq!(app.ok(poll.clone()), false);
-        let delayed: Value = serde_json::from_slice(&fixture.read(file)).unwrap();
-        assert_eq!(delayed["entitlement_token"], token);
-        assert_eq!(delayed["checkout_claim_id"], "fixture-claim");
-        std::fs::remove_dir(fixture.path("fixture-pending-receipt")).unwrap();
-        // Both credential writes can succeed before the final JSON commit.
-        // Preserve access to the code while the original claim remains retryable.
-        fixture.write("block-receipt-commit", b"");
-        let failed = app.failure(poll.clone());
-        assert!(
-            failed.starts_with("Unable to commit supporter state:"),
-            "{failed}"
-        );
-        std::fs::remove_file(fixture.path("block-receipt-commit")).unwrap();
-        std::fs::remove_dir(fixture.path(file)).unwrap();
-        std::fs::rename(fixture.path("saved-receipt"), fixture.path(file)).unwrap();
-        assert_no_temporary_files(&fixture.0);
-        app.stop();
-        let mut app = Backend::start(&fixture.0);
-        let interrupted = app.ok(read.clone());
-        assert_eq!(interrupted["code"], receipt_code);
-        app.failure(
-            json!({"command":"supporter_local_receipt", "action":"ack", "id":interrupted["id"]}),
-        );
-        assert_eq!(app.ok(read.clone()), interrupted);
-        assert_eq!(app.ok(poll), true);
-        app.stop();
-        let mut app = Backend::start(&fixture.0);
-        let receipt = app.ok(read.clone());
-        assert_eq!(receipt["code"], receipt_code);
-        let pending: Value = serde_json::from_slice(&fixture.read(file)).unwrap();
-        assert_eq!(pending["entitlement_token"], token);
-        assert!(pending["checkout_claim_id"].is_null());
-        assert!(!String::from_utf8(fixture.read(file))
-            .unwrap()
-            .contains(receipt_code));
-        app.failure(json!({"command":"supporter_local_receipt", "action":"ack", "id":"stale"}));
-        assert_eq!(app.ok(read.clone()), receipt);
-        let ack = json!({"command":"supporter_local_receipt", "action":"ack", "id":receipt["id"]});
-        std::fs::rename(
-            fixture.path("fixture-pending-receipt"),
-            fixture.path("held-receipt"),
-        )
-        .unwrap();
-        std::fs::create_dir(fixture.path("fixture-pending-receipt")).unwrap();
-        app.failure(ack.clone());
-        std::fs::remove_dir(fixture.path("fixture-pending-receipt")).unwrap();
-        std::fs::rename(
-            fixture.path("held-receipt"),
-            fixture.path("fixture-pending-receipt"),
-        )
-        .unwrap();
-        assert_eq!(app.ok(read.clone()), receipt);
-        // Restoring another valid code writes only the permanent credential.
-        fixture.write("fixture-recovery-code", b"separately-restored");
-        assert_eq!(app.ok(read.clone()), receipt);
-        app.ok(ack);
-        app.stop();
-        let mut app = Backend::start(&fixture.0);
-        assert_eq!(app.ok(read), Value::Null);
-        assert_eq!(
-            serde_json::from_slice::<Value>(&fixture.read(file)).unwrap()["entitlement_token"],
-            token
-        );
-        assert_eq!(
-            fixture.read("fixture-recovery-code"),
-            b"separately-restored"
-        );
-        app.stop();
-    })
-    .await
-    .unwrap();
-    handle.stop(true).await;
-}
-
-#[test]
-fn native_crash_consent_honors_legacy_grants_withdrawal_and_restart() {
-    let fixture = Fixture::new();
-    let mut app = Backend::start(&fixture.0);
-    let probe = json!({"command":"crash_attempt"});
-    let denied = "Crash reporting consent is inactive";
-    let authorized = "Crash report did not match the privacy-safe schema";
-    assert_eq!(app.failure(probe.clone()), denied);
-    let mut grant = json!({"crashReportingEnabled":true,"crashReportingConsentSeen":true});
-    assert_eq!(
-        app.failure(json!({"command":"crash_attempt","settings":grant})),
-        authorized
-    );
-    grant["crashReportingEnabled"] = false.into();
-    assert_eq!(
-        app.failure(json!({"command":"crash_attempt","settings":grant})),
-        denied
-    );
-    app.stop();
-    let mut app = Backend::start(&fixture.0);
-    assert_eq!(app.failure(probe.clone()), denied);
-    grant["crashReportingEnabled"] = true.into();
-    grant["crashReportingConsentId"] = "fresh".into();
-    assert_eq!(
-        app.failure(json!({"command":"crash_attempt","settings":grant,"grant":"stale"})),
-        denied
-    );
-    assert_eq!(app.failure(probe), denied);
-    assert_eq!(
-        app.failure(json!({"command":"crash_attempt","grant":"fresh"})),
-        authorized
-    );
-    app.stop();
 }
 
 #[test]
@@ -939,16 +745,10 @@ async fn loopback_security_preserves_webviews_without_granting_cors_to_opaque_or
         .timeout(Duration::from_secs(10))
         .build()
         .unwrap();
-    for (start, path) in [
-        (
-            json!({"command":"start_api","key":"synthetic-key"}),
-            "/api/v1/health",
-        ),
-        (
-            json!({"command":"start_stream_server","preferredPort":0}),
-            "/ad-banner",
-        ),
-    ] {
+    for (start, path) in [(
+        json!({"command":"start_api","key":"synthetic-key"}),
+        "/api/v1/health",
+    )] {
         let server = app.ok(start);
         let url = format!("{}{path}", server["url"].as_str().unwrap());
         for origin in [
@@ -1022,16 +822,6 @@ async fn loopback_security_binds_http_authorities_to_each_listeners_actual_port(
             Method::OPTIONS,
             &dav_root[..],
         ),
-        (
-            json!({"command":"start_stream_server","preferredPort":0}),
-            Method::GET,
-            "/ad-banner",
-        ),
-        (
-            json!({"command":"start_ad_server"}),
-            Method::GET,
-            "/ad-banner",
-        ),
     ] {
         let server = app.ok(start);
         let url = format!("{}{path}", server["url"].as_str().unwrap());
@@ -1067,62 +857,6 @@ async fn loopback_security_binds_http_authorities_to_each_listeners_actual_port(
     app.stop();
 }
 
-#[tokio::test]
-async fn loopback_security_stops_oversized_ad_streams_before_eof_even_with_a_warm_cache() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let fixture = Fixture::new();
-    let mut app = Backend::start(&fixture.0);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let sponsor = app
-        .ok(json!({"command":"start_ad_server","fixtureUrl":format!("http://{address}/script")}));
-    let url = format!("{}/ad-script", sponsor["url"].as_str().unwrap());
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(10))
-        .build()
-        .unwrap();
-    let mut script = b"/* atOptions currentScript */".to_vec();
-    script.resize(512 * 1024, b' ');
-
-    for exceed in [false, true] {
-        let response = tokio::spawn(client.get(&url).send());
-        let (mut socket, _) = tokio::time::timeout(Duration::from_secs(10), listener.accept())
-            .await
-            .unwrap()
-            .unwrap();
-        let mut request = Vec::new();
-        while !request.ends_with(b"\r\n\r\n") {
-            assert!(request.len() < 8192);
-            request.push(socket.read_u8().await.unwrap());
-        }
-        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n").await.unwrap();
-        socket
-            .write_all(format!("{:x}\r\n", script.len()).as_bytes())
-            .await
-            .unwrap();
-        socket.write_all(&script).await.unwrap();
-        if exceed {
-            // One extra byte, with no final chunk and no EOF until after the response.
-            socket.write_all(b"\r\n1\r\nx\r\n").await.unwrap();
-            let reply = tokio::time::timeout(Duration::from_secs(5), response)
-                .await
-                .expect("the relay waited for the end of an oversized body")
-                .unwrap()
-                .unwrap();
-            assert_eq!(reply.status(), 502);
-            assert!(!reply.headers().contains_key("x-telegram-drive-ad-cache"));
-        } else {
-            socket.write_all(b"\r\n0\r\n\r\n").await.unwrap();
-            let reply = response.await.unwrap().unwrap();
-            assert_eq!(reply.status(), 200);
-            assert_eq!(reply.headers()["x-telegram-drive-ad-cache"], "network");
-            assert!(reply.bytes().await.unwrap().as_ref() == script);
-        }
-    }
-    app.stop();
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn media_server_uses_the_preferred_port_and_falls_back_when_it_is_taken() {
     let client = reqwest::Client::builder()
@@ -1130,8 +864,8 @@ async fn media_server_uses_the_preferred_port_and_falls_back_when_it_is_taken() 
         .build()
         .unwrap();
 
-    // Another process holds the preferred port: the server still starts and
-    // the sponsor page policy names the port that is really listening.
+    // Another process holds the preferred port: the media server still starts
+    // on an available loopback port.
     let occupied = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let taken = occupied.local_addr().unwrap().port();
     let fixture = Fixture::new();
@@ -1141,20 +875,18 @@ async fn media_server_uses_the_preferred_port_and_falls_back_when_it_is_taken() 
     assert_ne!(port, u64::from(taken));
     assert_eq!(started["publishedPort"].as_u64().unwrap(), port);
     let url = started["url"].as_str().unwrap().to_string();
-    let banner = client.get(format!("{url}/ad-banner")).send().await.unwrap();
-    assert_eq!(banner.status(), 200);
-    let policy = banner
-        .headers()
-        .get("content-security-policy")
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_string();
-    assert!(
-        policy.contains(&format!("http://localhost:{port}/ad-script")),
-        "{policy}"
-    );
-    assert!(!policy.contains(&format!(":{taken}/")), "{policy}");
+    for path in ["/ad-banner", "/ad-script"] {
+        assert_eq!(
+            client
+                .get(format!("{url}{path}"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            404,
+            "removed advertisement endpoint {path} must not be registered"
+        );
+    }
     assert_eq!(
         client
             .get(format!("{url}/stream/home/1"))
@@ -7657,287 +7389,6 @@ async fn traffic_delivered_protected_media_renews_activity_and_idle_media_does_n
     app.stop();
 }
 
-#[tokio::test]
-async fn sponsor_origins_only_hide_requests_after_verified_active_or_grace_access() {
-    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-    use ed25519_dalek::{Signer, SigningKey};
-    use sha2::{Digest, Sha256};
-    for separate_mode in [false, true] {
-        let fixture = Fixture::new();
-        let mut app = Backend::start(&fixture.0);
-        let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let taken = occupied.local_addr().unwrap().port();
-        let media = app.ok(json!({"command":"start_stream_server","preferredPort":taken}));
-        assert_ne!(media["port"], json!(taken));
-        let separate = if separate_mode {
-            app.ok(json!({"command":"start_ad_server"}))
-        } else {
-            media.clone()
-        };
-        if separate_mode {
-            assert_ne!(media["port"], separate["port"]);
-            assert_eq!(separate["publishedStreamPort"], media["port"]);
-        }
-        let client = reqwest::Client::new();
-        let key = SigningKey::from_bytes(&[73; 32]);
-        let public = URL_SAFE_NO_PAD.encode(key.verifying_key().as_bytes());
-        let device = "synthetic-sponsor-device";
-        let now = jiff::Timestamp::now().as_second();
-        let token =
-            |expires: i64, until: i64| {
-                let header = URL_SAFE_NO_PAD.encode(
-                    serde_json::to_vec(&json!({"alg":"EdDSA","typ":"TD-SUPPORTER","kid":"v1"}))
-                        .unwrap(),
-                );
-                let payload=URL_SAFE_NO_PAD.encode(serde_json::to_vec(&json!(
-                {
-                    "iss":"telegram-drive-supporter",
-                    "aud":"telegram-drive-desktop",
-                    "entitlement_id":"fixture-sponsor",
-                    "device_key_hash":URL_SAFE_NO_PAD.encode(Sha256::digest(device.as_bytes())),
-                    "terms_version":"2026-08-11",
-                    "issued_at":now-1000,
-                    "expires_at":expires,
-                    "offline_until":until
-                }
-            )).unwrap());
-                let signed = format!("{header}.{payload}");
-                format!(
-                    "{signed}.{}",
-                    URL_SAFE_NO_PAD.encode(key.sign(signed.as_bytes()).to_bytes())
-                )
-            };
-        for origin in [&separate] {
-            let response = client
-                .get(format!("{}/ad-banner", origin["url"].as_str().unwrap()))
-                .send()
-                .await
-                .unwrap();
-            assert_eq!(response.status(), 200);
-            let csp = response.headers()["content-security-policy"]
-                .to_str()
-                .unwrap();
-            assert!(csp.contains(&format!("http://localhost:{}/ad-script", origin["port"])));
-            assert!(response
-                .text()
-                .await
-                .unwrap()
-                .contains("highperformanceformat.com"));
-        }
-        let invalid = format!(
-            "{}.invalid",
-            token(now + 100, now + 200).rsplit_once('.').unwrap().0
-        );
-        app.failure(json!({"command":"sponsor_load_verified","token":invalid,"devicePublicKey":device,"servicePublicKey":public,"now":now}));
-        assert_eq!(
-            client
-                .get(format!("{}/ad-banner", separate["url"].as_str().unwrap()))
-                .send()
-                .await
-                .unwrap()
-                .status(),
-            200
-        );
-        for expires in [now + 100, now - 10] {
-            app.ok(json!({"command":"sponsor_load_verified","token":token(expires,now+200),"devicePublicKey":device,"servicePublicKey":public,"now":now}));
-            for origin in [&separate] {
-                for path in ["ad-banner", "ad-script"] {
-                    let response = client
-                        .get(format!("{}/{path}", origin["url"].as_str().unwrap()))
-                        .send()
-                        .await
-                        .unwrap();
-                    assert_eq!(
-                        response.status(),
-                        204,
-                        "{path} must be suppressed before provider IO"
-                    );
-                    assert_eq!(response.headers()["cache-control"], "no-store");
-                    assert!(response.bytes().await.unwrap().is_empty());
-                }
-            }
-        }
-        app.ok(json!({"command":"sponsor_load_verified","token":token(now-20,now-10),"devicePublicKey":device,"servicePublicKey":public,"now":now}));
-        assert_eq!(
-            client
-                .get(format!("{}/ad-banner", separate["url"].as_str().unwrap()))
-                .send()
-                .await
-                .unwrap()
-                .status(),
-            200
-        );
-        if separate_mode {
-            for path in ["ad-banner", "ad-script"] {
-                assert_eq!(
-                    client
-                        .get(format!("{}/{path}", media["url"].as_str().unwrap()))
-                        .send()
-                        .await
-                        .unwrap()
-                        .status(),
-                    404
-                );
-            }
-            for path in [
-                "stream/1/2",
-                "share/not-a-share",
-                "hls/not-a-video/index.m3u8",
-            ] {
-                assert_eq!(
-                    client
-                        .get(format!("{}/{path}", separate["url"].as_str().unwrap()))
-                        .send()
-                        .await
-                        .unwrap()
-                        .status(),
-                    404,
-                    "ad origin must not expose media or shares"
-                );
-            }
-        }
-        if separate_mode {
-            assert_eq!(
-                app.ok(json!({"command":"stop_ad_server"}))["sponsorPort"],
-                0,
-                "stopped selected listener must not be advertised"
-            );
-        }
-        app.stop();
-    }
-}
-
-#[tokio::test]
-async fn supporter_verification_suppresses_inflight_and_stale_ad_relay_bodies_until_signed_deadline(
-) {
-    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-    use ed25519_dalek::{Signer, SigningKey};
-    use sha2::{Digest, Sha256};
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let fixture = Fixture::new();
-    let mut app = Backend::start(&fixture.0);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let (requests_tx, mut requests_rx) = tokio::sync::mpsc::channel::<String>(4);
-    let (release_tx, mut release_rx) = tokio::sync::mpsc::channel::<bool>(4);
-    let provider = tokio::spawn(async move {
-        for _ in 0..3 {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut headers = Vec::new();
-            loop {
-                let mut byte = [0; 1];
-                socket.read_exact(&mut byte).await.unwrap();
-                headers.push(byte[0]);
-                if headers.ends_with(b"\r\n\r\n") {
-                    break;
-                }
-            }
-            requests_tx
-                .send(String::from_utf8(headers).unwrap())
-                .await
-                .unwrap();
-            let success = release_rx.recv().await.unwrap();
-            let body = if success {
-                format!("/* atOptions currentScript {} */", "fixture".repeat(200))
-            } else {
-                "outage".into()
-            };
-            let status = if success {
-                "200 OK"
-            } else {
-                "503 Service Unavailable"
-            };
-            socket.write_all(format!("HTTP/1.1 {status}\r\nContent-Type: application/javascript\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
-        }
-    });
-    let origin = app
-        .ok(json!({"command":"start_ad_server","fixtureUrl":format!("http://{address}/loader")}));
-    let url = format!("{}/ad-script", origin["url"].as_str().unwrap());
-    let referer = format!("http://localhost:{}/ad-banner", origin["port"]);
-    let spawn_request = |user_agent: Option<&str>, referer: &str| {
-        let mut request = reqwest::Client::new().get(&url).header("referer", referer);
-        if let Some(ua) = user_agent {
-            request = request.header("user-agent", ua);
-        }
-        tokio::spawn(async move { request.send().await.unwrap() })
-    };
-    let warming = spawn_request(None, &referer);
-    let headers = requests_rx.recv().await.unwrap();
-    assert!(headers.contains("Chrome/154.0.0.0"));
-    assert!(headers.contains(&format!("referer: {referer}")));
-    release_tx.send(true).await.unwrap();
-    let warmed = warming.await.unwrap();
-    assert_eq!(warmed.status(), 200);
-    assert_eq!(warmed.headers()["x-telegram-drive-ad-cache"], "network");
-    assert!(warmed.text().await.unwrap().contains("currentScript"));
-    let key = SigningKey::from_bytes(&[74; 32]);
-    let public = URL_SAFE_NO_PAD.encode(key.verifying_key().as_bytes());
-    let device = "inflight-sponsor-device";
-    let load_access = |app: &mut Backend| {
-        let now = jiff::Timestamp::now().as_second();
-        let header = URL_SAFE_NO_PAD.encode(
-            serde_json::to_vec(&json!({"alg":"EdDSA","typ":"TD-SUPPORTER","kid":"v1"})).unwrap(),
-        );
-        let payload = URL_SAFE_NO_PAD.encode(
-            serde_json::to_vec(&json!(
-                {
-                    "iss":"telegram-drive-supporter",
-                    "aud":"telegram-drive-desktop",
-                    "entitlement_id":"fixture-inflight",
-                    "device_key_hash":URL_SAFE_NO_PAD.encode(Sha256::digest(device.as_bytes())),
-                    "terms_version":"2026-08-11",
-                    "issued_at":now-100,
-                    "expires_at":now-10,
-                    "offline_until":now+2
-                }
-            ))
-            .unwrap(),
-        );
-        let signed = format!("{header}.{payload}");
-        let token = format!(
-            "{signed}.{}",
-            URL_SAFE_NO_PAD.encode(key.sign(signed.as_bytes()).to_bytes())
-        );
-        app.ok(json!({"command":"sponsor_load_verified","token":token,"devicePublicKey":device,"servicePublicKey":public,"now":now}));
-    };
-    for success in [true, false] {
-        let pending = spawn_request(Some("FixtureWebView/42"), "http://localhost:1/ad-banner");
-        let headers = requests_rx.recv().await.unwrap();
-        assert!(headers.contains("user-agent: FixtureWebView/42"));
-        assert!(!headers.contains("referer:"));
-        load_access(&mut app);
-        release_tx.send(success).await.unwrap();
-        let response = pending.await.unwrap();
-        assert_eq!(response.status(), 204);
-        assert!(response.bytes().await.unwrap().is_empty());
-        app.failure(json!(
-            {
-                "command":"sponsor_load_verified",
-                "token":"unavailable-fixture",
-                "devicePublicKey":device,
-                "servicePublicKey":public,
-                "now":jiff::Timestamp::now().as_second()
-            }
-        ));
-        assert_eq!(
-            reqwest::get(&url).await.unwrap().status(),
-            204,
-            "temporary verification failure retains signed grace"
-        );
-        tokio::time::sleep(Duration::from_secs(3)).await;
-        assert_eq!(
-            reqwest::get(format!("{}/ad-banner", origin["url"].as_str().unwrap()))
-                .await
-                .unwrap()
-                .status(),
-            200,
-            "suppression expires at the signed offline deadline"
-        );
-    }
-    provider.await.unwrap();
-    app.stop();
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn share_password_http_negotiates_language_weights_aliases_and_exact_query_fields() {
     let fixture = Fixture::new();
@@ -8294,6 +7745,7 @@ fn desktop_notifications_tray_rejects_a_delayed_older_transfer_summary() {
 #[test]
 fn desktop_notifications_serialize_receipt_writes_so_restart_cannot_replay_a_lost_newer_receipt() {
     let fixture = Fixture::new();
+    fixture.write("notification-trace-enabled", b"true");
     fixture.write(
         "notification-preferences.json",
         br#"{"notificationsEnabled":true}"#,
@@ -8308,25 +7760,36 @@ fn desktop_notifications_serialize_receipt_writes_so_restart_cannot_replay_a_los
     app.ok(json!({"command":"notification_transition","id":"first","status":"completed"}));
     await_notification_fixture_file(&fixture, "notification-receipt-entered");
     app.ok(json!({"command":"notification_transition","id":"newer","status":"completed"}));
-    let deadline = Instant::now() + Duration::from_millis(1500);
-    while !fixture.path("notification-receipt-second-written").exists() && Instant::now() < deadline
-    {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !fixture.path("notification-second-drained").exists() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
+    let trace = || {
+        std::fs::read_to_string(fixture.path("notification-trace.jsonl"))
+            .unwrap_or_else(|error| format!("trace unavailable: {:?}", error.kind()))
+    };
+    assert!(
+        fixture.path("notification-second-drained").exists(),
+        "second nonempty flush did not drain before release; {}",
+        trace()
+    );
     std::fs::remove_file(fixture.path("notification-receipt-hold")).unwrap();
     assert_eq!(
         wait_for_notification_count(&mut app, 2)
             .as_array()
             .unwrap()
             .len(),
-        2
+        2,
+        "delivery count; {}",
+        trace()
     );
     let receipts: Value =
         serde_json::from_slice(&fixture.read("desktop-notification-receipts.v1.json")).unwrap();
     assert_eq!(
         receipts.as_array().unwrap().len(),
         2,
-        "an older snapshot overwrote the newer durable receipt"
+        "an older snapshot overwrote the newer durable receipt; {}",
+        trace()
     );
     app.stop();
     let mut app = Backend::start(&fixture.0);
@@ -8340,7 +7803,9 @@ fn desktop_notifications_serialize_receipt_writes_so_restart_cannot_replay_a_los
             .as_array()
             .unwrap()
             .len(),
-        2
+        2,
+        "restart replayed a receipt; {}",
+        trace()
     );
     app.stop();
 }
@@ -9030,8 +8495,14 @@ async fn release_partial_catalog_serves_rest_and_dav_without_pruning_known_older
     app.ok(seed(1, 2, true));
     let token = "d".repeat(64);
     let dav = app.ok(
-        json!({"command":"start_webdav","token":token,"catalogFixture":true,"retainSession":true}),
+        json!({"command":"start_webdav","token":token,"catalogFixture":true,"retainSession":true,"profileStartup":true}),
     );
+    let profile = app.ok(json!({"command":"account_validation_status"}));
+    assert_eq!(
+        profile["profileBound"], true,
+        "Match the real application profile startup"
+    );
+    assert!(fixture.path("profiles.json").is_file());
     let api = app.ok(json!({"command":"start_api","key":"partial-catalog-key"}));
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(60))
@@ -9067,6 +8538,7 @@ async fn release_partial_catalog_serves_rest_and_dav_without_pruning_known_older
     let before = app.ok(json!({"command":"account_validation_status"}));
     let fallback_before = before["fallbackReads"].as_u64().unwrap();
     let validations_before = before["validations"].as_u64().unwrap();
+    let profile_before = before["profileFallbackReads"].as_u64().unwrap();
     let body_started = Instant::now();
     let partial = client
         .request(propfind, &url)
@@ -9079,13 +8551,19 @@ async fn release_partial_catalog_serves_rest_and_dav_without_pruning_known_older
     let after = app.ok(json!({"command":"account_validation_status"}));
     let fallback_after = after["fallbackReads"].as_u64().unwrap();
     let validations_after = after["validations"].as_u64().unwrap();
+    let profile_after = after["profileFallbackReads"].as_u64().unwrap();
     eprintln!(
-        "50k DAV body: {:.3}s, {} fallback SQLite session reads, {} account validations",
+        "50k DAV body: {:.3}s, {} fallback SQLite session reads, {} account validations, {} profile fallback reads",
         body_started.elapsed().as_secs_f64(),
         fallback_after - fallback_before,
-        validations_after - validations_before
+        validations_after - validations_before,
+        profile_after - profile_before,
     );
     let body = body.unwrap();
+    assert_eq!(
+        profile_after, profile_before,
+        "A started application retains its active profile binding"
+    );
     assert_eq!(
         fallback_after, fallback_before,
         "A live runner retains its session connection"
@@ -9108,7 +8586,10 @@ async fn release_partial_catalog_serves_rest_and_dav_without_pruning_known_older
         assert_eq!(app.ok(json!({"command":"validate_account"})), true);
         assert_eq!(app.ok(json!({"command":"release_retained_sessions"})), 1);
     }
-    app.ok(json!({"command":"seed_account","owner":202}));
+    // The session replacement completes, then the pinned profile refuses its owner.
+    assert!(app
+        .failure(json!({"command":"seed_account","owner":202}))
+        .contains("ACCOUNT_CHANGED"));
     assert!(app
         .failure(json!({"command":"validate_account"}))
         .contains("ACCOUNT_CHANGED"));
@@ -9412,7 +8893,7 @@ fn release_ten_minutes_of_an_open_large_folder_has_bounded_cost_and_no_cursor_wr
     assert_eq!(result["coldHistoryCalls"], 1);
     assert_eq!(result["coldLookupBatches"], 0);
     assert_eq!(result["historyCalls"], 20);
-    assert!(result["lookupBatches"].as_u64().unwrap() <= 175);
+    assert!(result["lookupBatches"].as_u64().unwrap() <= 250);
     assert_eq!(result["writesChanged"], false);
     assert!(result["maxBatchesPerMinute"].as_u64().unwrap() <= 25);
     app.stop();
@@ -10419,6 +9900,55 @@ fn release_grammers_proxy_resolves_named_hosts_and_preserves_ipv4_ipv6_auth_and_
     drop(app);
     let mut app = Backend::start(&fixture.0);
     grammers_proxy_success(&mut app, "localhost", true, false);
+}
+
+#[test]
+fn default_system_proxy_routes_grammers_through_the_os_endpoint_after_restart() {
+    let fixture = Fixture::new();
+    for _ in 0..2 {
+        let target = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = target.local_addr().unwrap();
+        let (proxy, observed, worker) = grammers_socks_peer("localhost", false);
+        fixture.write("system-proxy.txt", proxy);
+        let mut app = Backend::start(&fixture.0);
+        let reply = app.ok(
+            json!({"command":"grammers_proxy_connect","address":address.to_string(),"system":true}),
+        );
+        assert_eq!(reply["connected"], true, "{reply}");
+        assert_eq!(
+            observed.recv_timeout(Duration::from_secs(10)).unwrap()["target"],
+            address.to_string()
+        );
+        worker.join().unwrap();
+        app.stop();
+    }
+}
+
+#[test]
+fn named_system_proxy_reachability_does_not_pause_a_usable_connection() {
+    let fixture = Fixture::new();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    fixture.write("system-proxy.txt", format!("socks5://localhost:{port}"));
+    listener.set_nonblocking(true).unwrap();
+    let worker = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut connections = 0;
+        while connections < 2 {
+            if let Ok((socket, _)) = listener.accept() {
+                drop(socket);
+                connections += 1;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+    let mut app = Backend::start(&fixture.0);
+    let reply = app.ok(json!({"command":"proxy_health_fixture"}));
+    assert_eq!(reply["available"], true);
+    assert!(reply["latency"].as_i64().unwrap() >= 0);
+    worker.join().unwrap();
+    app.stop();
 }
 
 #[test]

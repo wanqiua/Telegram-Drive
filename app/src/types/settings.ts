@@ -32,7 +32,6 @@ export interface Settings {
   viewMode: 'grid' | 'list';
   fileSortField: 'name' | 'size' | 'date';
   fileSortDirection: 'asc' | 'desc';
-  autoUpdate: boolean;
   maxConcurrentUploads: number;
   strictUploadOrder: boolean;
   maxConcurrentDownloads: number;
@@ -41,12 +40,7 @@ export interface Settings {
   videoUploadMode: VideoUploadMode;
   videoFilenameCaption: boolean;
   language: LanguagePreference;
-  crashReportingEnabled: boolean;
-  crashReportingConsentSeen: boolean;
-  crashReportingConsentId?: string;
   telegramSettingsSyncEnabled: boolean;
-  supporterMode: boolean;
-  supporterPromptLastShownAt: number;
   driveTourSeen: boolean;
   driveGuideByAccount: Record<string, DriveGuideAccountProgress>;
   showExistingFolderTip: boolean;
@@ -57,7 +51,7 @@ export interface Settings {
   restPermissionExplained: boolean;
   downloadWebdavTipSeen: boolean;
   proxyEnabled: boolean;
-  proxyType: 'socks5' | 'http' | 'https';
+  proxyType: 'system' | 'socks5' | 'http' | 'https';
   proxyHost: string;
   proxyPort: number;
   proxyUsername: string;

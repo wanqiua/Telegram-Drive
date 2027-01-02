@@ -5,6 +5,7 @@ const releases = 'https://github.com/' + repo + '/releases';
 const stable = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
 function checkReadme(readme) {
+  readme = readme.replace(/\r\n/g, '\n');
   const download = readme.split('## Download and install\n')[1]?.split('\n## ')[0];
   if (!download?.includes('[Latest stable desktop release](' + releases + '/latest)') ||
       /\/releases\/download\/v/i.test(readme)) {

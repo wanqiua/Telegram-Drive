@@ -60,7 +60,7 @@ test('A failed quota save remains visible and preserves the saved allowance afte
   expect((await nativeCalls(page, 'cmd_apply_proxy_settings')).some(call => call.args.req.password === 'stored-legacy-fixture')).toBe(false);
   expect(await page.evaluate(() => (window as any).__desktopTest.nativeProxyPassword)).toBe('native-legacy-fixture');
   expect(await page.evaluate(() => (window as any).__desktopTest.stores['settings.json'].settings.proxyPassword)).toBe('stored-legacy-fixture');
-  await dialog.getByPlaceholder('e.g. 127.0.0.1').fill('proxy.example.invalid');
+  await dialog.getByPlaceholder('127.0.0.1').fill('proxy.example.invalid');
   await password.fill('replacement-fixture-secret');
   const alert = dialog.getByRole('alert');
   await expect(alert).toContainText('Clear');
@@ -77,7 +77,7 @@ test('A failed quota save remains visible and preserves the saved allowance afte
 
   // A conflict reported directly by a native endpoint change uses the same recovery action.
   await page.evaluate(() => { (window as any).__desktopTest.proxySaveError = 'proxy_legacy_password_requires_clear'; });
-  await dialog.getByPlaceholder('e.g. 127.0.0.1').fill('second.example.invalid');
+  await dialog.getByPlaceholder('127.0.0.1').fill('second.example.invalid');
   await expect(alert).toContainText('Clear');
   await expect(alert.getByRole('button', { name: 'Retry' })).toHaveCount(0);
   await dialog.getByRole('button', { name: 'Clear Password', exact: true }).click();
@@ -86,7 +86,7 @@ test('A failed quota save remains visible and preserves the saved allowance afte
     host: 'second.example.invalid', password: 'replacement-fixture-secret',
   });
   await page.evaluate(() => { (window as any).__desktopTest.proxySaveError = 'Storage unavailable'; });
-  await dialog.getByPlaceholder('e.g. 127.0.0.1').fill('retry.example.invalid');
+  await dialog.getByPlaceholder('127.0.0.1').fill('retry.example.invalid');
   await expect(alert.getByRole('button', { name: 'Retry' })).toBeVisible();
   await page.evaluate(() => { (window as any).__desktopTest.proxySaveError = ''; });
   await alert.getByRole('button', { name: 'Retry' }).click();

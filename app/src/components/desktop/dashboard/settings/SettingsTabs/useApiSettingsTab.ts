@@ -31,9 +31,9 @@ export function useApiSettingsTab() {
         const current = capture();
         if (!apiSettings.enabled && !settings.restPermissionExplained) {
             const understood = await confirm({
-                title: 'Before enabling REST access',
-                message: 'The REST server opens a local automation endpoint on the port shown below. Anyone who can reach that address still needs the generated API key. Keep the key private, bind only to networks you trust, and disable the server when it is no longer needed.',
-                confirmText: 'I understand — enable',
+                title: t('settings.rest_enable_title'),
+                message: t('settings.rest_enable_body'),
+                confirmText: t('settings.understand_enable'),
                 variant: 'info',
             });
             if (!understood || !current()) return;

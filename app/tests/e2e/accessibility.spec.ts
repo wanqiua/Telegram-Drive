@@ -21,13 +21,13 @@ async function encryption(page:Page) {
   return dialog;
 }
 
-test('all twelve Settings tabs and expanded network controls pass axe',async ({page})=>{
+test('Settings tabs and expanded network controls pass axe',async ({page})=>{
   test.setTimeout(120_000);
   await desktopFixture(page,{encryptionReady:true,vaultState:'unlocked',networkEnabled:true,settings:{proxyEnabled:true,vpnEnabled:true,bandwidth_schedule:true}});
   await page.goto('/');await openSettings(page);
   const dialog=page.getByRole('dialog');
   const findings:{tab:string;violations:unknown}[]=[];
-  for(const tab of ['General','Themes','Privacy','Encryption','Folder Sync','Sharing','Advanced','Lifetime license purchased','About']) {
+  for(const tab of ['General','Themes','Privacy','Encryption','Folder Sync','Sharing','Advanced','About']) {
     await dialog.getByRole('button',{name:tab,exact:true}).click();
     await expect(dialog.locator('#settings-dialog-title + p')).toHaveText(tab);
     await page.waitForTimeout(180); // Outgoing tab animation must finish before inspecting the active view.
@@ -89,7 +89,7 @@ test('populated Transfer Center actions and states pass axe through the native e
   await expect(center).not.toContainText('Fixture finished.bin');
 });
 
-test('TV directional navigation reaches scrollable content and stays within an open dialog',async ({page})=>{
+test('TV directional navigation reaches scrollable content and stays within an open dialog',{ tag: '@dev-fixture' }, async ({page})=>{
   await desktopFixture(page,{encryptionReady:true,vaultState:'unlocked'});
   await page.goto('/?a11y-fixture=tv');
   await expect.poll(() => page.evaluate(() => document.documentElement.dataset.a11yFixtureReady)).toBe('tv');
@@ -111,7 +111,7 @@ test('TV directional navigation reaches scrollable content and stays within an o
   await page.keyboard.press('Escape');await expect(dialog).toBeHidden();await expect(open).toBeFocused();
 });
 
-test('TV native fields retain caret, number and selection arrow behavior',async ({page})=>{
+test('TV native fields retain caret, number and selection arrow behavior',{ tag: '@dev-fixture' }, async ({page})=>{
   await desktopFixture(page);await page.goto('/?a11y-fixture=tv');
   const text=page.getByRole('textbox',{name:'Text input',exact:true});await text.fill('abc');await text.press('End');await text.press('ArrowLeft');
   await expect(text).toBeFocused();expect(await text.evaluate(element=>(element as HTMLInputElement).selectionStart)).toBe(2);
@@ -187,7 +187,7 @@ test('a recovery-import confirmation can be cancelled with Escape without closin
   expect(await nativeCalls(page,'cmd_import_vault_recovery')).toEqual([]);
 });
 
-test('TV Escape exits native field editing and arrows can leave the field without Tab',async ({page})=>{
+test('TV Escape exits native field editing and arrows can leave the field without Tab',{ tag: '@dev-fixture' }, async ({page})=>{
   await desktopFixture(page,{encryptionReady:true,vaultState:'unlocked'});await page.goto('/?a11y-fixture=tv');
   for(const name of ['Edge number','Fixed edge number']) {
     const edge=page.getByRole('spinbutton',{name,exact:true});
@@ -207,8 +207,10 @@ test('TV Escape exits native field editing and arrows can leave the field withou
   // Type-ahead has already selected the value. Enter can open a native picker
   // on Linux Chromium, which consumes Escape before the field handler sees it.
   await select.press('ArrowDown');await select.press('s');await expect(select).toHaveValue('b');
-  await select.press('Escape');await select.press('ArrowDown');
-  await expect(number).toBeFocused();
+  // The first Escape closes Chromium's native select picker. The next exits
+  // field editing so the remote's ArrowDown moves focus through the page.
+  await select.press('Escape');await select.press('Escape');await select.press('ArrowDown');
+  await expect(select).not.toBeFocused();
   await number.press('Escape');await number.press('Tab');await page.keyboard.press('Shift+Tab');
   await expect(number).toBeFocused();
   const previous=Number(await number.inputValue());await number.press('ArrowUp');await expect(number).toHaveValue(String(previous+1));

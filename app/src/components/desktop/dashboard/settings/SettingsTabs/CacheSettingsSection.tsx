@@ -9,6 +9,8 @@ import { clearImageMemoryCaches } from '../../../../../services/imagePreviewCach
 import { formatBytes } from '../../../../../utils';
 import { FfmpegInstallNotice } from '../../../../shared/FfmpegInstallNotice';
 import { useCacheSettingsTab } from './useCacheSettingsTab';
+import { SplitTemporaryFilesSection } from './SplitTemporaryFilesSection';
+import { SplitStorageSettingsSection } from './SplitStorageSettingsSection';
 
 export default function CacheSettingsSection() {
     const { t } = useTranslation();
@@ -115,7 +117,7 @@ export default function CacheSettingsSection() {
                     <Trash2 className="w-4 h-4 text-telegram-subtext" />
                     <div>
                         <p className="text-sm text-telegram-text font-medium">{t('settings.clear_local_cache')}</p>
-                        <p className="text-xs text-telegram-subtext">{t('settings.clear_local_cache_desc')}</p>
+                        <p className="text-xs text-telegram-subtext">{t('split_temporary.local_scope')}</p>
                     </div>
                 </div>
                 <button
@@ -124,7 +126,7 @@ export default function CacheSettingsSection() {
                         const current = capture();
                         const ok = await confirm({
                             title: t('settings.clear_cache_title'),
-                            message: t('settings.clear_cache_desc'),
+                            message: t('split_temporary.local_scope'),
                             confirmText: t('settings.clear'),
                             variant: 'danger',
                         });
@@ -147,6 +149,9 @@ export default function CacheSettingsSection() {
                 </button>
             </div>
 
+            <SplitStorageSettingsSection />
+            <SplitTemporaryFilesSection />
+
             {/* Transcode Cache */}
             <div className="p-3 rounded-lg bg-telegram-hover/50 space-y-3">
                 <div className="flex items-center justify-between">
@@ -156,7 +161,7 @@ export default function CacheSettingsSection() {
                             <p className="text-sm text-telegram-text font-medium">{t('settings.transcode_cache')}</p>
                             <p className="text-xs text-telegram-subtext">
                                 {transcodeCache
-                                    ? `${(transcodeCache.total_bytes / 1048576).toFixed(1)} MB / ${(transcodeCache.max_bytes / 1073741824).toFixed(1)} GB${transcodeCache.scan_in_progress ? ' · Inspecting…' : ''}`
+                                    ? `${(transcodeCache.total_bytes / 1048576).toFixed(1)} MB / ${(transcodeCache.max_bytes / 1073741824).toFixed(1)} GB${transcodeCache.scan_in_progress ? ' · ' + t('common.loading') : ''}`
                                     : cacheLoading
                                         ? t('common.loading')
                                         : cacheError
@@ -278,7 +283,7 @@ export default function CacheSettingsSection() {
                                                         ? 'bg-emerald-500/10 text-emerald-400 hover:bg-red-500/10 hover:text-red-400 border border-emerald-500/20'
                                                         : 'bg-amber-500/10 text-amber-400/60 border border-amber-500/20'
                                                 } disabled:opacity-30`}
-                                                title={`${e.quality} — ${(e.size_bytes / 1048576).toFixed(2)} MB${e.playlist_exists ? ' (ready)' : ' (partial)'}`}
+                                                title={`${e.quality} — ${(e.size_bytes / 1048576).toFixed(2)} MB${e.playlist_exists ? ' (' + t('common.done') + ')' : ' (' + t('common.loading') + ')'}`}
                                             >
                                                     {e.quality === 'original' ? t('settings.original') : e.quality}
                                                 <span className="text-[8px] opacity-60">{e.playlist_exists ? '✓' : '~'}</span>

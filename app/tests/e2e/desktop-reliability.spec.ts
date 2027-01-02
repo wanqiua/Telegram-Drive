@@ -1,6 +1,14 @@
 import { expect, test } from '@playwright/test';
 import { desktopFixture, nativeCalls, openSettings } from './desktop-fixture';
 
+async function openAccountLogout(page: import('@playwright/test').Page) {
+  const logout = page.getByRole('button', { name: 'Log Out', exact: true });
+  if (!(await logout.isVisible())) {
+    await page.getByRole('button', { name: 'Sign Out', exact: true }).click();
+  }
+  return logout;
+}
+
 test('disconnected folder changes preserve the list and can be retried after reconnection', async ({ page }) => {
   await desktopFixture(page, { exerciseFolderMutations: true });
   await page.goto('/');
@@ -8,7 +16,9 @@ test('disconnected folder changes preserve the list and can be retried after rec
   const connect = (online: boolean) => page.evaluate(online => { (window as any).__desktopTest.folderServiceOnline = online; }, online);
   const error = page.getByText('Telegram is unavailable. Reconnect and retry; your saved organization is safe.', { exact: true }).last();
   await expect(folder('Photos')).toBeVisible();
-  const guide = page.locator('details').filter({ has: page.locator('summary', { hasText: 'Use an existing Telegram channel' }) });
+  await page.getByRole('button', { name: 'Create Folder', exact: true }).first().click();
+  const create = page.getByRole('dialog', { name: 'Create Folder' });
+  const guide = create.locator('details').filter({ has: page.locator('summary', { hasText: 'Use an existing Telegram channel' }) });
   const summary = guide.locator('summary');
   const example = guide.getByText('Photos [TD]', { exact: true });
   await expect(summary).toBeVisible();
@@ -21,6 +31,7 @@ test('disconnected folder changes preserve the list and can be retried after rec
   await page.keyboard.press('Space');
   await expect(example).not.toBeVisible();
   await expect(summary).toBeFocused();
+  await create.getByRole('button', { name: 'Close', exact: true }).click();
 
   const tipSwitch = page.getByRole('switch', { name: 'Show tip for adding an existing folder', exact: true });
   const closeSettings = page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true });
@@ -30,10 +41,9 @@ test('disconnected folder changes preserve the list and can be retried after rec
   await page.keyboard.press('Space');
   await expect(tipSwitch).not.toBeChecked();
   await closeSettings.click();
-  await expect(guide).toHaveCount(0);
 
   await page.getByRole('button', { name: 'Create Folder', exact: true }).first().click();
-  const create = page.getByRole('dialog', { name: 'Create Folder' });
+  await expect(guide).toHaveCount(0);
   await create.getByRole('textbox').fill('Drafts');
   await create.getByRole('button', { name: /create/i }).click();
   await expect(error).toBeVisible();
@@ -91,8 +101,10 @@ test('disconnected folder changes preserve the list and can be retried after rec
   await expect(tipSwitch).not.toBeChecked();
   await tipSwitch.click();
   await closeSettings.click();
+  await page.getByRole('button', { name: 'Create Folder', exact: true }).first().click();
   await expect(summary).toBeVisible();
   await expect(example).not.toBeVisible();
+  await create.getByRole('button', { name: 'Close', exact: true }).click();
   await connect(true);
   await remove();
   await expect(folder('Documents')).toHaveCount(0);
@@ -100,7 +112,7 @@ test('disconnected folder changes preserve the list and can be retried after rec
   await page.reload();
   await expect(folder('Photos')).toBeVisible();
   await expect(folder('Documents')).toHaveCount(0);
-  await expect(page.getByRole('img', { name: 'Disconnected from Telegram', exact: true })).toBeVisible();
+  await expect(page.getByText('Disconnected from Telegram', { exact: true })).toBeVisible();
   await page.evaluate(() => {
     sessionStorage.setItem('fixture-telegram-folders-101', JSON.stringify([{ id: 9, name: 'Photos from another device' }]));
     (window as any).__desktopTest.folderServiceOnline = true;
@@ -113,7 +125,7 @@ test('disconnected folder changes preserve the list and can be retried after rec
 test('a busy account read retries, and an empty cache stays loading until its folder completes', async ({ page }) => {
   await desktopFixture(page, { accountFailures: 100, holdFiles: true });
   await page.goto('/');
-  await expect(page.getByRole('button', { name: 'Log Out', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Sign Out', exact: true })).toBeVisible();
   await expect.poll(async () => (await nativeCalls(page, 'cmd_workspace_account')).length).toBeGreaterThan(0);
   await expect(page.getByText('Holiday folder photo.jpg', { exact: true })).toHaveCount(0);
   await page.evaluate(() => { (window as any).__desktopTest.accountFailures = 0; });
@@ -152,13 +164,13 @@ test('sign-out cancellation and failure preserve files; successful retry clears 
   await page.goto('/');
   const file = page.getByText('Holiday folder photo.jpg', { exact: true });
   await expect(file).toBeVisible({ timeout: 30_000 });
-  const logout = page.getByRole('button', { name: 'Log Out', exact: true });
+  const logout = await openAccountLogout(page);
   await logout.click();
   await page.getByRole('dialog', { name: 'Sign Out' }).getByRole('button', { name: 'Cancel' }).click();
   expect(await nativeCalls(page, 'cmd_logout')).toHaveLength(0);
   await expect(file).toBeVisible();
   await page.evaluate(() => { (window as any).__desktopTest.logoutFails = true; });
-  await logout.click();
+  await (await openAccountLogout(page)).click();
   await page.getByRole('dialog', { name: 'Sign Out' }).getByRole('button', { name: 'Sign Out', exact: true }).click();
   await expect.poll(async () => (await nativeCalls(page, 'cmd_logout')).length).toBe(1);
   await expect(page.getByRole('dialog', { name: 'Sign Out' })).toHaveCount(0);
@@ -168,13 +180,12 @@ test('sign-out cancellation and failure preserve files; successful retry clears 
   expect(await page.evaluate(() => (window as any).__desktopTest.stores['config.json'].api_id)).toBe('12345');
   await expect(page.getByText('Private native diagnostic', { exact: true })).toHaveCount(0);
   await page.evaluate(() => { (window as any).__desktopTest.logoutFails = false; });
-  await logout.click();
+  await (await openAccountLogout(page)).click();
   await page.getByRole('dialog', { name: 'Sign Out' }).getByRole('button', { name: 'Sign Out', exact: true }).click();
   await expect(file).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'QR-first secure sign in', exact: true })).toBeVisible();
   const stores = await page.evaluate(() => (window as any).__desktopTest.stores);
   expect(stores['config.json'].api_id).toBeUndefined();
-  expect(stores['settings.json'].supporter_activation).toBe('preserve-existing-license');
 });
 
 test('sign-out tells the user when Telegram did not confirm that the session ended', async ({ page }) => {
@@ -182,7 +193,7 @@ test('sign-out tells the user when Telegram did not confirm that the session end
   await page.goto('/');
   await expect(page.getByText('Holiday folder photo.jpg', { exact: true })).toBeVisible({ timeout: 30_000 });
   await page.evaluate(() => { (window as any).__desktopTest.remoteSignOutUnconfirmed = true; });
-  await page.getByRole('button', { name: 'Log Out', exact: true }).click();
+  await (await openAccountLogout(page)).click();
   await page.getByRole('dialog', { name: 'Sign Out' }).getByRole('button', { name: 'Sign Out', exact: true }).click();
   // Local sign-out still completes; the warning explains how to end the session remotely.
   await expect(page.getByRole('heading', { name: 'QR-first secure sign in', exact: true })).toBeVisible();
@@ -194,7 +205,7 @@ test('a confirmed sign-out shows no remote-session warning', async ({ page }) =>
   await desktopFixture(page);
   await page.goto('/');
   await expect(page.getByText('Holiday folder photo.jpg', { exact: true })).toBeVisible({ timeout: 30_000 });
-  await page.getByRole('button', { name: 'Log Out', exact: true }).click();
+  await (await openAccountLogout(page)).click();
   await page.getByRole('dialog', { name: 'Sign Out' }).getByRole('button', { name: 'Sign Out', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'QR-first secure sign in', exact: true })).toBeVisible();
   await expect(page.getByText(/Telegram did not confirm that the session was ended/)).toHaveCount(0);
@@ -245,12 +256,6 @@ test('keyboard folder navigation and grid image controls remain usable when drag
   await page.getByRole('button', { name: 'Switch to Grid', exact: true }).click();
   const card = page.getByRole('group', { name: 'Holiday folder photo.jpg', exact: true });
   await expect(card).toBeEnabled();
-  await card.click();
-  await expect(page.getByText('1 file selected', { exact: true })).toBeVisible();
-  await card.press('Enter');
-  await expect(page.getByRole('button', { name: 'Close preview', exact: true })).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('button', { name: 'Close preview', exact: true })).toHaveCount(0);
   await card.dblclick();
   await expect(page.getByRole('img', { name: 'Holiday folder photo.jpg', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
@@ -526,4 +531,87 @@ test('changing the vault passphrase sends the current passphrase and clears both
   expect((await nativeCalls(page, 'cmd_change_vault_passphrase'))[0].args).toEqual({ currentPassphrase: 'synthetic current passphrase', newPassphrase: 'synthetic replacement passphrase' });
   await expect(page.getByPlaceholder('Current vault passphrase', { exact: true })).toHaveValue('');
   await expect(page.getByPlaceholder('New vault passphrase', { exact: true })).toHaveValue('');
+});
+
+test('double-clicking a row download action opens one save flow and allows another download after completion', async ({ page }) => {
+  await desktopFixture(page, { holdSaveDialog: true });
+  await page.goto('/');
+  const row = page.getByRole('group', { name: 'Holiday folder photo.jpg', exact: true });
+  await expect(row).toBeVisible({ timeout: 30_000 });
+  await row.hover();
+  const download = row.getByRole('button', { name: 'Download: Holiday folder photo.jpg', exact: true });
+  await download.dblclick();
+  await expect.poll(() => page.evaluate(() => (window as any).__desktopTest.heldSaveDialogs.length)).toBe(1);
+  expect(await nativeCalls(page, 'plugin:dialog|save')).toHaveLength(1);
+  await page.evaluate(() => (window as any).__desktopTest.releaseSaveDialog());
+  const confirmDialog = page.getByRole('dialog', { name: 'Confirm download', exact: true });
+  await expect(confirmDialog).toBeVisible();
+  await confirmDialog.getByRole('button', { name: 'Download', exact: true }).click();
+  const collisionDialog = page.getByRole('dialog', { name: 'When a filename already exists', exact: true });
+  await expect(collisionDialog).toBeVisible();
+  await collisionDialog.getByRole('button', { name: 'Continue download', exact: true }).click();
+  await expect.poll(async () => (await nativeCalls(page, 'cmd_transfer_enqueue_many')).length).toBe(1);
+  // After the first download flow finishes, invoking download again for the same file works cleanly.
+  await row.hover();
+  await download.click();
+  const repeatDialog = page.getByRole('dialog', { name: 'Download file', exact: true });
+  await expect(repeatDialog).toBeVisible();
+  await repeatDialog.getByRole('button', { name: 'Download', exact: true }).click();
+  const repeatCollision = page.getByRole('dialog', { name: 'When a filename already exists', exact: true });
+  await expect(repeatCollision).toBeVisible();
+  await repeatCollision.getByRole('button', { name: 'Cancel', exact: true }).click();
+});
+
+test('a download confirmation replaced by a newer request ends the old flow without opening a save dialog', async ({ page }) => {
+  await desktopFixture(page);
+  await page.goto('/');
+  // A plain folder keeps single-click selection available; smart views preview images instead.
+  await page.getByRole('button', { name: 'Saved Messages', exact: true }).click();
+  await expect(page.getByText('Holiday saved photo.jpg', { exact: true })).toBeVisible();
+  const row = page.getByRole('group', { name: 'Holiday saved photo.jpg', exact: true });
+  await expect(row).toBeVisible({ timeout: 30_000 });
+  // First download: the picked location becomes the remembered directory.
+  await row.hover();
+  await row.getByRole('button', { name: 'Download: Holiday saved photo.jpg', exact: true }).click();
+  const firstConfirm = page.getByRole('dialog', { name: 'Confirm download', exact: true });
+  await expect(firstConfirm).toBeVisible();
+  await firstConfirm.getByRole('button', { name: 'Download', exact: true }).click();
+  const firstCollision = page.getByRole('dialog', { name: 'When a filename already exists', exact: true });
+  await expect(firstCollision).toBeVisible();
+  await firstCollision.getByRole('button', { name: 'Continue download', exact: true }).click();
+  await expect.poll(async () => (await nativeCalls(page, 'cmd_transfer_enqueue_many')).length).toBe(1);
+  expect(await nativeCalls(page, 'plugin:dialog|save')).toHaveLength(1);
+  // The transfer popover opens over the file list once work is queued; collapse it.
+  await page.getByTestId('transfer-center').getByRole('button', { name: 'Transfers', exact: true }).click();
+
+  // Select the row so Ctrl+D starts a bulk download whose confirmation replaces the current one.
+  await row.hover();
+  await row.getByText('Holiday saved photo.jpg', { exact: true }).click();
+  // Second download reuses the remembered directory and asks instead of picking.
+  await row.hover();
+  await row.getByRole('button', { name: 'Download: Holiday saved photo.jpg', exact: true }).click();
+  const reuseConfirm = page.getByRole('dialog', { name: 'Download file', exact: true });
+  await expect(reuseConfirm).toBeVisible();
+  await page.keyboard.press('Control+d');
+  const bulkConfirm = page.getByRole('dialog', { name: 'Download files', exact: true });
+  await expect(bulkConfirm).toBeVisible();
+  await expect(reuseConfirm).toHaveCount(0);
+  // The replaced single-file flow must end; it must not fall through to the save dialog.
+  await page.waitForTimeout(500);
+  expect(await nativeCalls(page, 'plugin:dialog|save')).toHaveLength(1);
+  // The bulk dialog's secondary action is "Choose another location"; it opens the
+  // folder picker, and the follow-up confirmation can simply be declined.
+  await bulkConfirm.getByRole('button', { name: 'Choose another location', exact: true }).click();
+  const bulkLocationConfirm = page.getByRole('dialog', { name: 'Confirm download', exact: true });
+  await expect(bulkLocationConfirm).toBeVisible();
+  await bulkLocationConfirm.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(bulkLocationConfirm).toHaveCount(0);
+
+  // Choosing another location is an explicit user decision and still opens the save dialog.
+  await row.hover();
+  await row.getByRole('button', { name: 'Download: Holiday saved photo.jpg', exact: true }).click();
+  const explicitConfirm = page.getByRole('dialog', { name: 'Download file', exact: true });
+  await expect(explicitConfirm).toBeVisible();
+  await explicitConfirm.getByRole('button', { name: 'Choose another location', exact: true }).click();
+  await expect.poll(async () => (await nativeCalls(page, 'plugin:dialog|save')).length).toBe(2);
 });

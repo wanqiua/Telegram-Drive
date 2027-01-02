@@ -34,6 +34,10 @@ struct RemoteProgressPayload {
 
 mod resume;
 pub(crate) use resume::discard_interrupted_url;
+#[cfg(desktop)]
+const MAX_REMOTE_UPLOAD_BYTES: u64 =
+    crate::multipart::PART_SIZE * crate::multipart::MAX_PARTS as u64;
+#[cfg(not(desktop))]
 const MAX_REMOTE_UPLOAD_BYTES: u64 = crate::crypto::policy::TELEGRAM_MAX_FILE_SIZE;
 const MAX_REMOTE_REDIRECTS: usize = 10;
 
@@ -571,7 +575,9 @@ async fn cmd_upload_from_url_owned(
     // Remote uploads must preserve the same protection intent as every other
     // upload origin. Stage the downloaded file under its logical server name so
     // protected metadata never records the randomized temporary filename.
-    if parsed_protection != UploadProtectionMode::Standard {
+    if parsed_protection != UploadProtectionMode::Standard
+        || actual_size > crate::crypto::policy::TELEGRAM_MAX_FILE_SIZE
+    {
         let named = resume::Named::create(&temp_file_path, &temp_dir, &transfer_id, &file_name)?;
         let result = cmd_upload_file_inner(
             LocalUpload {

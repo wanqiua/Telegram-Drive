@@ -83,6 +83,6 @@ test('Spanish transfer errors use the native category and retry the original job
   const row = page.getByTestId('transfer-row-upload-error');
   await expect(row.getByRole('alert')).toHaveText(es.activity.category_storage);
   await expect(row).not.toContainText('synthetic-private-path');
-  await row.getByRole('button', { name: /Fixture retry.bin/ }).click();
+  await row.getByRole('button', { name: new RegExp(`${es.activity.retry}.*Fixture retry\\.bin`) }).click();
   await expect.poll(async () => (await nativeCalls(page, 'cmd_transfer_retry')).some(call => call.args.id === 'upload-error')).toBe(true);
 });

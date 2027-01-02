@@ -101,6 +101,7 @@ pub(super) fn read(
         None => {
             let store = Store::open(root, account.owner)?;
             account.validate()?;
+            store.prepare_split_snapshot()?;
             store
                 .db
                 .execute("BEGIN DEFERRED")

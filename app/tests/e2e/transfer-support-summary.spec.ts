@@ -29,10 +29,7 @@ test('transfer support summary previews useful states and excludes sentinel priv
   await page.getByRole('button', { name: 'Copy diagnostic report', exact: true }).click();
   const copies = await nativeCalls(page, 'plugin:clipboard-manager|write_text');
   expect(copies.at(-1)?.args.text).toBe(report);
-  await page.getByRole('button', { name: 'Transfer troubleshooting guide', exact: true }).click();
-  // The click handler lazy-loads the native opener before issuing the request.
-  await expect.poll(async () => (await nativeCalls(page, 'plugin:opener|open_url')).at(-1)?.args.url)
-    .toBe('https://github.com/caamer20/Telegram-Drive/blob/main/Docs/INCIDENT_AND_RELEASE_RECOVERY.md#interrupted-transfers-sync-conflicts-or-unexpected-deletions');
+  await expect(page.getByRole('button', { name: 'Transfer troubleshooting guide', exact: true })).toHaveCount(0);
   for (const sentinel of sentinels) expect(report).not.toContain(sentinel);
   expect(report).not.toContain('sentinel-job');
   expect(report).not.toContain('937496121');

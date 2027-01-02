@@ -1,6 +1,19 @@
 import { expect, test } from '@playwright/test';
 import { desktopFixture, nativeCalls } from './desktop-fixture';
 
+test('removing one finished record leaves live and other finished records untouched', async ({ page }) => {
+  await desktopFixture(page, { populatedTransfers: true });
+  await page.goto('/');
+  const completed = page.getByTestId('transfer-row-download-done');
+  await expect(completed).toBeVisible();
+  await completed.getByRole('button', { name: 'Delete Fixture finished.bin', exact: true }).click();
+  await expect(completed).toHaveCount(0);
+  await expect(page.getByTestId('transfer-row-upload-error')).toBeVisible();
+  await expect(page.getByTestId('transfer-row-download-active')).toBeVisible();
+  expect((await nativeCalls(page, 'cmd_transfer_remove'))[0].args).toEqual({ id: 'download-done', ownerId: '101' });
+  expect(await nativeCalls(page, 'cmd_transfer_clear_terminal')).toHaveLength(0);
+});
+
 for (const direction of ['upload', 'download'] as const) {
   test(`Clear finished removes completed, failed and cancelled ${direction}s without clearing live work`, async ({ page }) => {
     await desktopFixture(page, { populatedTransfers: true });

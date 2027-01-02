@@ -68,7 +68,7 @@ export function AuthSetupStep({
           <label htmlFor="telegram-api-id" className="auth-label">{i18n.t("auth.api_id")}</label>
           <div className="relative">
             <Key className="auth-input-icon" />
-            <input type="text" id="telegram-api-id" value={apiId} onChange={event => onApiIdChange(event.target.value)} placeholder="12345678" className="auth-input font-mono" />
+            <input type="text" inputMode="numeric" id="telegram-api-id" value={apiId} onChange={event => onApiIdChange(event.target.value)} placeholder="12345678" className="auth-input font-mono" />
           </div>
         </div>
         <div>

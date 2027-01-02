@@ -60,11 +60,42 @@ pub struct AuthCodeRequestResult {
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct SplitMediaPart {
+    pub message_id: i32,
+    pub part_index: usize,
+    pub size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_secs: Option<f64>,
+    pub name: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct SplitMediaMetadata {
+    pub kind: String,
+    pub parts: Vec<SplitMediaPart>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_duration_secs: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grouped_id: Option<i64>,
+    pub caption_message_id: i32,
+    #[serde(default)]
+    pub is_legacy_ungrouped: bool,
+}
+
+impl SplitMediaMetadata {
+    pub fn part_ids(&self) -> Vec<i32> {
+        self.parts.iter().map(|part| part.message_id).collect()
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct FileMetadata {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_multipart: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub part_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_media: Option<SplitMediaMetadata>,
     /// Set by Telegram inventory and trusted workspace rows, never by IPC.
     #[serde(skip)]
     pub(crate) document_id: Option<i64>,
@@ -103,6 +134,7 @@ impl FileMetadata {
             self.size = 0;
             self.part_count = None;
         }
+        self.split_media = None;
         self.name = "Protected file".into();
         self.mime_type = Some("application/octet-stream".into());
         self.file_ext = None;

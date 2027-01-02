@@ -20,7 +20,7 @@ use std::{
 
 pub const MAX_FILES: usize = 50_000;
 pub const POLL_INTERVAL: Duration = Duration::from_secs(30);
-pub const AUDIT_INTERVAL: Duration = Duration::from_secs(240);
+pub const AUDIT_INTERVAL: Duration = Duration::from_secs(120);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const RECONCILIATION_DEADLINE: Duration = Duration::from_secs(9 * 60);
 // Bound both retained rows and cross-peer lookup rounding. The latter keeps
@@ -174,6 +174,7 @@ pub(crate) fn same_listing_message(
         || first.date != second.date
         || first.message != second.message
         || first.noforwards != second.noforwards
+        || first.grouped_id != second.grouped_id
     {
         return false;
     }
@@ -545,6 +546,7 @@ pub fn changed(account: &AccountGuard, folder: Option<i64>, ids: &[i32]) -> Resu
     account.validate()?;
     *value = value.wrapping_add(1);
     mark_dirty(account, folder, ids);
+    crate::commands::video_metadata::invalidate_plain_video(account, folder, ids);
     crate::api_catalog::invalidate_scope(account, folder, &[]);
     drop(value);
     notify_search(account, folder);
@@ -563,6 +565,7 @@ pub(crate) fn commit_remote_changes(
         account.validate()?;
         for (&folder, ids) in &folders {
             mark_dirty(account, folder, ids);
+            crate::commands::video_metadata::invalidate_plain_video(account, folder, ids);
             crate::api_catalog::invalidate_scope(account, folder, ids);
         }
         Ok(result)
@@ -700,6 +703,22 @@ fn supported(message: &Message) -> bool {
 impl Source<Message> for TelegramSource {
     fn history(&self, after: i32) -> BoxFuture<'_, Result<(i32, Vec<Message>), String>> {
         Box::pin(async move {
+            #[cfg(feature = "native-e2e")]
+            if let Some(rows) = crate::native_e2e::split_remote::inventory(&self.client) {
+                let high = rows
+                    .iter()
+                    .map(|message| message.id())
+                    .max()
+                    .unwrap_or(after)
+                    .max(after);
+                return Ok((
+                    high,
+                    rows.into_iter()
+                        .filter(|message| message.id() > after && supported(message))
+                        .map(|message| (*message).clone())
+                        .collect(),
+                ));
+            }
             #[cfg(feature = "native-e2e")]
             if let Some(rows) = crate::native_e2e::multipart::scan(&self.client, &self.peer) {
                 let high = rows.first().map_or(after, |m| m.id().max(after));

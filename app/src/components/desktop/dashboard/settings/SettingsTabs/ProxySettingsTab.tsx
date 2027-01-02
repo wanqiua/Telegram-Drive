@@ -118,10 +118,11 @@ export default function ProxySettingsTab({ legacyPassword, retryNetwork }: {
                 <div className="relative">
                     <select
                         value={settings.proxyType}
-                        onChange={e => updateSetting('proxyType', e.target.value as 'socks5' | 'http' | 'https')}
+                        onChange={e => updateSetting('proxyType', e.target.value as typeof settings.proxyType)}
                         aria-label={t('common.proxy_type')}
                         className="appearance-none bg-telegram-bg border border-telegram-border rounded-md pl-3 pr-8 py-1.5 text-sm text-telegram-text focus:outline-none focus:border-telegram-primary/50 transition cursor-pointer"
                     >
+                        <option value="system">{t('connection.system')}</option>
                         <option value="socks5">SOCKS5</option>
                         <option value="http">HTTP</option>
                         <option value="https">HTTPS</option>
@@ -130,6 +131,7 @@ export default function ProxySettingsTab({ legacyPassword, retryNetwork }: {
                 </div>
             </div>
 
+            {settings.proxyType === 'system' ? <p className="text-xs text-telegram-subtext">{t('connection.system_note')}</p> : <>
             {/* Host */}
             <div className="flex items-center justify-between p-3 rounded-lg bg-telegram-hover/50">
                 <div>
@@ -138,7 +140,7 @@ export default function ProxySettingsTab({ legacyPassword, retryNetwork }: {
                 </div>
                 <input
                     type="text"
-                    placeholder="e.g. 127.0.0.1"
+                    placeholder="127.0.0.1"
                     value={settings.proxyHost}
                     onChange={e => updateSetting('proxyHost', e.target.value)}
                     className="w-40 bg-telegram-bg border border-telegram-border rounded-md px-2 py-1 text-sm text-telegram-text text-right focus:outline-none focus:border-telegram-primary/50 transition placeholder:text-telegram-subtext/40"
@@ -217,6 +219,7 @@ export default function ProxySettingsTab({ legacyPassword, retryNetwork }: {
                 </div>
             </div>
 
+            </>}
             {/* Info note */}
             <div className="p-3 rounded-lg bg-yellow-500/5 border border-yellow-500/10 space-y-3">
                 <p className="text-[11px] text-yellow-400/70 leading-relaxed">
@@ -265,7 +268,7 @@ export default function ProxySettingsTab({ legacyPassword, retryNetwork }: {
                                     toast.error(t('settings.proxy_test_failed'));
                                 }
                             } catch (e) {
-                                toast.error(`Error testing proxy: ${e}`);
+                                toast.error(t('settings.proxy_test_error', { error: String(e) }));
                             } finally {
                                 setIsTestingProxy(false);
                             }

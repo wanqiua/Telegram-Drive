@@ -5,11 +5,8 @@ use crate::commands::download_destination::{
     publish_download_file, skip_existing_download, DownloadCollisionPolicy, DownloadOutcome,
 };
 use crate::commands::utils::{map_error, media_size, resolve_peer};
-use crate::crypto::envelope::header::{EnvelopeHeader, KeySlotEntry};
-use crate::crypto::envelope::key_slot::KeySlotContext;
 use crate::crypto::registry::upsert_encrypted_file;
-use crate::crypto::secret::{SecretBytes, SecretKey};
-use crate::crypto::{kdf, policy, random};
+use crate::crypto::{policy, random};
 use crate::db::DbConnection;
 use crate::vpn_optimizer::{backoff_ms, NetworkConfig};
 use crate::TelegramState;
@@ -37,157 +34,9 @@ pub(super) async fn pace_download(
     }
 }
 
-/// Open one key slot with the credential of its kind, if that was supplied.
-pub(crate) fn unwrap_slot_dek(
-    header: &EnvelopeHeader,
-    slot: &KeySlotEntry,
-    vault_key: Option<&SecretKey>,
-    prompt_passphrase: Option<&SecretBytes>,
-) -> Option<SecretKey> {
-    use crate::crypto::envelope::key_slot::unwrap_dek;
-    let wrapping_key = if slot.kind == policy::SlotKind::Vault as u8 {
-        kdf::derive_file_wrapping_key(
-            vault_key?,
-            &header.core.file_uuid,
-            &slot.salt,
-            slot.kind,
-            slot.slot_id,
-        )
-    } else if slot.kind == policy::SlotKind::Passphrase as u8 {
-        kdf::derive_passphrase_key(
-            prompt_passphrase?.expose(),
-            &slot.salt,
-            slot.argon2_memory_kib,
-            slot.argon2_iterations,
-            slot.argon2_parallelism,
-        )
-    } else {
-        return None;
-    }
-    .ok()?;
-    unwrap_dek(
-        &KeySlotContext {
-            file_uuid: &header.core.file_uuid,
-            format_version: header.core.format_version,
-        },
-        slot,
-        &wrapping_key,
-    )
-    .ok()
-}
-
-pub(crate) fn initialize_tdenc2_decryptor(
-    header_bytes: &[u8],
-    vault_key: Option<&SecretKey>,
-    prompt_passphrase: Option<&SecretBytes>,
-) -> Result<crate::crypto::envelope::decrypt_reader::DecryptReader, String> {
-    initialize_tdenc2_decryptor_with_kind(header_bytes, vault_key, prompt_passphrase)
-        .map(|(reader, _)| reader)
-}
-
-pub(crate) async fn initialize_tdenc2_decryptor_off_worker(
-    header_bytes: &[u8],
-    vault_key: Option<&SecretKey>,
-    prompt_passphrase: Option<&SecretBytes>,
-) -> Result<(crate::crypto::envelope::decrypt_reader::DecryptReader, bool), String> {
-    if prompt_passphrase.is_none() {
-        return initialize_tdenc2_decryptor_with_kind(header_bytes, vault_key, None);
-    }
-    let header = header_bytes.to_vec();
-    let vault_key = vault_key.cloned();
-    let passphrase = prompt_passphrase.cloned();
-    kdf::blocking(move || {
-        initialize_tdenc2_decryptor_with_kind(&header, vault_key.as_ref(), passphrase.as_ref())
-    })
-    .await?
-}
-
-fn initialize_tdenc2_decryptor_with_kind(
-    header_bytes: &[u8],
-    vault_key: Option<&SecretKey>,
-    prompt_passphrase: Option<&SecretBytes>,
-) -> Result<(crate::crypto::envelope::decrypt_reader::DecryptReader, bool), String> {
-    use crate::crypto::envelope::decrypt_reader::DecryptReader;
-    use crate::crypto::envelope::header::EnvelopeHeader;
-    use crate::crypto::envelope::key_slot::unwrap_dek;
-
-    let header = EnvelopeHeader::parse(header_bytes)
-        .map_err(|error| format!("Failed to parse encrypted header: {}", error))?;
-    let context = KeySlotContext {
-        file_uuid: &header.core.file_uuid,
-        format_version: header.core.format_version,
-    };
-
-    for slot in &header.key_slots {
-        let wrapping_key = if slot.kind == policy::SlotKind::Vault as u8 {
-            let Some(master_key) = vault_key else {
-                continue;
-            };
-            kdf::derive_file_wrapping_key(
-                master_key,
-                &header.core.file_uuid,
-                &slot.salt,
-                slot.kind,
-                slot.slot_id,
-            )
-        } else if slot.kind == policy::SlotKind::Passphrase as u8 {
-            let Some(passphrase) = prompt_passphrase else {
-                continue;
-            };
-            kdf::derive_passphrase_key(
-                passphrase.expose(),
-                &slot.salt,
-                slot.argon2_memory_kib,
-                slot.argon2_iterations,
-                slot.argon2_parallelism,
-            )
-        } else {
-            continue;
-        };
-        let Ok(wrapping_key) = wrapping_key else {
-            continue;
-        };
-        let Ok(dek) = unwrap_dek(&context, slot, &wrapping_key) else {
-            continue;
-        };
-        return DecryptReader::new(header_bytes, dek)
-            .map(|reader| (reader, slot.kind == policy::SlotKind::Vault as u8))
-            .map_err(|error| {
-                format!(
-                    "[WRONG_KEY_OR_CORRUPT] Failed to authenticate encrypted header: {}",
-                    error
-                )
-            });
-    }
-
-    if header
-        .key_slots
-        .iter()
-        .any(|slot| slot.kind == policy::SlotKind::Passphrase as u8)
-        && prompt_passphrase.is_none()
-        && !header
-            .key_slots
-            .iter()
-            .any(|slot| slot.kind == policy::SlotKind::Vault as u8 && vault_key.is_some())
-    {
-        return Err("[KEY_REQUIRED] This file requires its file passphrase".to_string());
-    }
-    if header
-        .key_slots
-        .iter()
-        .any(|slot| slot.kind == policy::SlotKind::Vault as u8)
-        && vault_key.is_none()
-        && !header.key_slots.iter().any(|slot| {
-            slot.kind == policy::SlotKind::Passphrase as u8 && prompt_passphrase.is_some()
-        })
-    {
-        return Err(crate::error_codes::tagged(
-            crate::error_codes::VAULT_LOCKED,
-            "Unlock the vault to decrypt this file",
-        ));
-    }
-    Err("[WRONG_KEY_OR_CORRUPT] The supplied credential could not unlock this file".to_string())
-}
+pub(crate) use crate::file_service::{
+    initialize_tdenc2_decryptor, initialize_tdenc2_decryptor_off_worker, unwrap_slot_dek,
+};
 
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct DownloadFileRequest {
@@ -343,6 +192,30 @@ async fn cmd_download_file_owned(
         return Err(
             "MULTIPART_DOWNLOAD_UNAVAILABLE: Cannot download individual multipart objects".into(),
         );
+    }
+    #[cfg(desktop)]
+    if let Some(split_media) =
+        crate::workspace::store::Store::open(&transfer_account.root, transfer_account.owner)
+            .ok()
+            .and_then(|store| {
+                let key = crate::workspace::store::file_key(folder_id, i64::from(message_id));
+                store.file(&key).ok().flatten()
+            })
+            .and_then(|entry| entry.file.split_media)
+            .filter(|split| split.parts.len() >= 2)
+    {
+        return download_split_media(
+            split_media,
+            &transfer_account,
+            &client,
+            &peer,
+            &actual_save_path,
+            public_name,
+            collision_policy,
+            &tid,
+            &context,
+        )
+        .await;
     }
     let media = msg
         .media()
@@ -584,6 +457,328 @@ async fn cmd_download_file_owned(
         }
     }
     publication.response()
+}
+
+#[cfg(desktop)]
+#[allow(clippy::too_many_arguments)]
+async fn download_split_media(
+    split: crate::models::SplitMediaMetadata,
+    transfer_account: &crate::workspace::AccountGuard,
+    client: &grammers_client::Client,
+    peer: &grammers_client::types::Peer,
+    actual_save_path: &str,
+    public_name: Option<String>,
+    collision_policy: DownloadCollisionPolicy,
+    tid: &str,
+    context: &TransferContext<'_>,
+) -> Result<String, String> {
+    let TransferContext {
+        app_handle,
+        state,
+        bw_state,
+        net_config,
+        ..
+    } = context;
+
+    let part_ids = split.part_ids();
+    let mut fetched = Vec::with_capacity(part_ids.len());
+    for batch in part_ids.chunks(100) {
+        transfer_account.validate()?;
+        let msgs = super::mutation_messages(client, peer, batch).await?;
+        for (expected, msg_opt) in batch.iter().zip(msgs) {
+            let msg = msg_opt
+                .filter(|m| m.id() == *expected)
+                .ok_or_else(|| "A part of this split video is missing in Telegram".to_string())?;
+            let media = msg
+                .media()
+                .ok_or_else(|| "A part of this split video has no media".to_string())?;
+            let size = media_size(&media);
+            if split
+                .parts
+                .get(fetched.len())
+                .is_none_or(|part| part.size != size || size == 0)
+                || crate::multipart::kind(&msg) != crate::multipart::Kind::Ordinary
+            {
+                return Err("SPLIT_MEDIA_CHANGED".into());
+            }
+            fetched.push((media, size));
+        }
+    }
+
+    let total_size: u64 = fetched.iter().map(|(_, size)| *size).sum();
+    let mut bandwidth_reservation =
+        BandwidthReservation::download(bw_state.inner().clone(), total_size)?;
+
+    if !tid.is_empty() {
+        let _ = app_handle.emit(
+            "download-progress",
+            ProgressPayload {
+                id: tid.to_string(),
+                percent: 0,
+                uploaded_bytes: 0,
+                total_bytes: total_size,
+                speed_bytes_per_sec: 0,
+            },
+        );
+    }
+
+    let destination = std::path::PathBuf::from(actual_save_path);
+    let parent = destination
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    tokio::fs::create_dir_all(parent)
+        .await
+        .map_err(|error| format!("Failed to create download directory: {error}"))?;
+
+    let ext = destination
+        .extension()
+        .and_then(|v| v.to_str())
+        .or_else(|| {
+            split.parts.first().and_then(|p| {
+                std::path::Path::new(&p.name)
+                    .extension()
+                    .and_then(|v| v.to_str())
+            })
+        })
+        .unwrap_or("mp4")
+        .to_string();
+
+    use sha2::{Digest, Sha256};
+    let documents: Vec<_> = fetched
+        .iter()
+        .map(|(media, size)| match media {
+            Media::Document(document) => (document.id(), *size),
+            _ => (0, *size),
+        })
+        .collect();
+    let cache_key = format!(
+        "{:x}",
+        Sha256::digest(
+            serde_json::to_vec(&(
+                transfer_account.owner,
+                &transfer_account.root,
+                tid,
+                actual_save_path,
+                &part_ids,
+                documents
+            ))
+            .map_err(|error| error.to_string())?
+        )
+    );
+    let staging_dir = crate::temp_artifacts::staging_root()
+        .map_err(|e| e.to_string())?
+        .join(format!("split-dl-{cache_key}"));
+    std::fs::create_dir_all(&staging_dir)
+        .map_err(|error| format!("Failed to create split download staging directory: {error}"))?;
+
+    let mut part_paths = Vec::with_capacity(fetched.len());
+    let mut downloaded: u64 = 0;
+    let mut last_emit_time = std::time::Instant::now();
+    let mut last_emit_bytes: u64 = 0;
+
+    for (index, (media, expected_size)) in fetched.iter().enumerate() {
+        let part_path = staging_dir.join(format!("part-{index:03}.{ext}"));
+        if std::fs::metadata(&part_path)
+            .is_ok_and(|metadata| metadata.is_file() && metadata.len() == *expected_size)
+        {
+            downloaded += expected_size;
+            part_paths.push(part_path);
+            continue;
+        }
+        let partial_path = staging_dir.join(format!("part-{index:03}.partial"));
+        if partial_path.exists() {
+            std::fs::remove_file(&partial_path).map_err(|error| error.to_string())?;
+        }
+        let std_file = create_private_partial_file(&partial_path)
+            .map_err(|error| format!("Failed to create split part file: {error}"))?;
+        let mut file = tokio::fs::File::from_std(std_file);
+        let mut download_iter = client.iter_download(media);
+        let mut chunk_retry_budget = net_config.retry_attempts();
+        let mut chunks_received: i32 = 0;
+        let mut part_written: u64 = 0;
+
+        while let Some(chunk) = download_iter.next().await.transpose() {
+            if state.cancelled_transfers.read().await.contains(tid) {
+                state.cancelled_transfers.write().await.remove(tid);
+                return Err("Transfer cancelled".to_string());
+            }
+            let bytes = match chunk {
+                Ok(b) => {
+                    chunk_retry_budget = net_config.retry_attempts();
+                    chunks_received += 1;
+                    b
+                }
+                Err(e) => {
+                    let err = map_error(&e);
+                    if chunk_retry_budget > 0 {
+                        chunk_retry_budget -= 1;
+                        let delay = backoff_ms(
+                            0,
+                            net_config.retry_base_backoff_ms(),
+                            net_config.retry_max_backoff_ms(),
+                        );
+                        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                        download_iter = client.iter_download(media).skip_chunks(chunks_received);
+                        continue;
+                    }
+                    return Err(format!("Download chunk error: {err}"));
+                }
+            };
+            pace_download(net_config, transfer_account, state, tid, bytes.len()).await?;
+            tokio::io::AsyncWriteExt::write_all(&mut file, &bytes)
+                .await
+                .map_err(|error| format!("Failed to write split download part: {error}"))?;
+            part_written += bytes.len() as u64;
+            downloaded += bytes.len() as u64;
+
+            if !tid.is_empty() && last_emit_time.elapsed().as_millis() >= 250 {
+                let elapsed_secs = last_emit_time.elapsed().as_secs_f64();
+                let speed = if elapsed_secs > 0.0 {
+                    ((downloaded.saturating_sub(last_emit_bytes)) as f64 / elapsed_secs) as u64
+                } else {
+                    0
+                };
+                let percent = if total_size > 0 {
+                    ((downloaded as f64 / total_size as f64) * 99.0).min(99.0) as u8
+                } else {
+                    0
+                };
+                let _ = app_handle.emit(
+                    "download-progress",
+                    ProgressPayload {
+                        id: tid.to_string(),
+                        percent,
+                        uploaded_bytes: downloaded,
+                        total_bytes: total_size,
+                        speed_bytes_per_sec: speed,
+                    },
+                );
+                last_emit_time = std::time::Instant::now();
+                last_emit_bytes = downloaded;
+            }
+        }
+        tokio::io::AsyncWriteExt::flush(&mut file)
+            .await
+            .map_err(|error| format!("Failed to flush split part: {error}"))?;
+        file.sync_all()
+            .await
+            .map_err(|error| format!("Failed to sync split part: {error}"))?;
+        if *expected_size > 0 && part_written != *expected_size {
+            return Err(format!(
+                "Incomplete split part download: expected {} bytes, received {} bytes",
+                expected_size, part_written
+            ));
+        }
+        drop(file);
+        tokio::fs::rename(&partial_path, &part_path)
+            .await
+            .map_err(|error| error.to_string())?;
+        part_paths.push(part_path);
+    }
+
+    #[cfg(desktop)]
+    let merger = crate::transcode::detect_ffmpeg(app_handle).await;
+    if let Some(backend) = merger {
+        let merged_partial = parent.join(format!(".tdmerge-{}.{ext}", uuid::Uuid::new_v4()));
+        let mut partial_guard = PartialFileGuard::new(merged_partial.clone());
+        #[cfg(desktop)]
+        let merge_result = {
+            let (cancel_tx, mut cancel_rx) = tokio::sync::oneshot::channel();
+            let cancelled_map = state.cancelled_transfers.clone();
+            let tid_owned = tid.to_string();
+            let cancel_watcher = tokio::spawn(async move {
+                loop {
+                    if !tid_owned.is_empty() && cancelled_map.read().await.contains(&tid_owned) {
+                        let _ = cancel_tx.send(());
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                }
+            });
+            let merge_result = crate::media_split::merge_parts_with_ffmpeg(
+                &backend,
+                &part_paths,
+                &merged_partial,
+                &ext,
+                &mut cancel_rx,
+                transfer_account,
+            )
+            .await;
+            cancel_watcher.abort();
+            merge_result
+        };
+        if let Err(err) = merge_result {
+            if state.cancelled_transfers.write().await.remove(tid) {
+                return Err("Transfer cancelled".into());
+            }
+            return Err(err);
+        }
+        transfer_account.validate()?;
+        let publication = publish_download_file(
+            merged_partial,
+            destination,
+            collision_policy,
+            Some(transfer_account.clone()),
+        )
+        .await?;
+        if publication.outcome == DownloadOutcome::Saved {
+            partial_guard.disarm();
+        }
+        publish_cached_download(
+            transfer_account,
+            actual_save_path.to_string(),
+            public_name,
+            app_handle,
+            tid.to_string(),
+            downloaded,
+            total_size,
+        )
+        .await?;
+        bandwidth_reservation.commit();
+        let _ = std::fs::remove_dir_all(&staging_dir);
+        return publication.response();
+    }
+
+    #[cfg(desktop)]
+    {
+        // Fallback when FFmpeg is unavailable: save all playable parts into a sibling folder.
+        let stem = destination
+            .file_stem()
+            .and_then(|v| v.to_str())
+            .unwrap_or("media");
+        let parts_dir = parent.join(format!("{stem}_parts"));
+        tokio::fs::create_dir_all(&parts_dir)
+            .await
+            .map_err(|error| format!("Failed to create parts output directory: {error}"))?;
+        for (part_meta, temp_path) in split.parts.iter().zip(part_paths.iter()) {
+            let safe_name = std::path::Path::new(&part_meta.name)
+                .file_name()
+                .and_then(|v| v.to_str())
+                .unwrap_or("part.mp4");
+            let target = parts_dir.join(safe_name);
+            if tokio::fs::rename(temp_path, &target).await.is_err() {
+                tokio::fs::copy(temp_path, &target)
+                    .await
+                    .map_err(|error| format!("Failed to save split part: {error}"))?;
+            }
+        }
+        if !tid.is_empty() {
+            let _ = app_handle.emit(
+                "download-progress",
+                ProgressPayload {
+                    id: tid.to_string(),
+                    percent: 100,
+                    uploaded_bytes: downloaded,
+                    total_bytes: total_size,
+                    speed_bytes_per_sec: 0,
+                },
+            );
+        }
+        bandwidth_reservation.commit();
+        let _ = std::fs::remove_dir_all(&staging_dir);
+        Ok(parts_dir.to_string_lossy().into_owned())
+    }
 }
 
 struct EncryptedDownload {

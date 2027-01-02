@@ -14,7 +14,7 @@ Telegram Drive has selected SignPath Foundation as its primary Windows Authentic
 
 Members must use multi-factor authentication on GitHub and SignPath. The workflow token may submit requests. Approval belongs to the human approver.
 
-GitHub ruleset **28923662** protects `main` against deletion and force pushes. Its seven required checks are `Browser journeys and bundle assurance`, `native-e2e`, `supporter-service / verify`, `npm advisories and licenses (supporter-service)`, `Release assurance CLI end-to-end`, `Rust advisories, licenses, bans, and sources` and `i18n-check`. [Main ruleset](https://github.com/caamer20/Telegram-Drive/rules/28923662)
+GitHub ruleset **28923662** protects `main` against deletion and force pushes. Its required checks include browser journeys, native E2E, release assurance, Rust dependency assurance and localization. [Main ruleset](https://github.com/caamer20/Telegram-Drive/rules/28923662)
 
 Sign only from the public repository's release workflow on GitHub-hosted runners, with third-party Actions pinned to full commit SHAs. Configure a separate GitHub tag ruleset for release tags before enabling SignPath. Restrict tag creation to release maintainers and protect tags against movement and deletion. The signing job requires a protected version tag and a commit reachable from `main`. Configure the SignPath trusted build system for this repository and workflow. Verify the exact tag, commit and artifact IDs at approval. [Release workflow](../.github/workflows/release.yml) · [SignPath GitHub integration](https://docs.signpath.io/trusted-build-systems/github)
 
@@ -22,9 +22,9 @@ Sign only from the public repository's release workflow on GitHub-hosted runners
 
 The project's application code is open source under `GPL-3.0-only`. The desktop build has removed UnRAR. The Foundation signing scope covers project-built executables from public source. The Windows installer also carries open-source installer components and two Microsoft redistributables, the Visual C++ runtime installer (`vc_redist.x64.exe`) and the WebView2 bootstrapper. Preserve the Microsoft signatures and third-party licenses. Disclose the redistributables to the Foundation for review under its system-library provisions. [Project license](../LICENSE) · [Windows bundle configuration](../app/src-tauri/tauri.windows.release.conf.json)
 
-Files and authentication go directly to Telegram over MTProto. The desktop client has no always-on first-party usage telemetry or file-activity tracking. Crash reporting requires opt-in and is off by default. Telegram Drive sends no file activity to advertisers. A free build can load a labeled sponsor banner whose provider receives network and browser information and may receive WebView cookies. A verified one-time **$5.00 USD** supporter purchase removes ads for life on up to three supported devices. Every feature is available free. [Privacy Policy](../PRIVACY.md) · [Security Policy and private reporting](../SECURITY.md) · [Supporter Terms](../SUPPORTER_TERMS.md)
+Files and authentication go directly to Telegram over MTProto. The desktop client has no always-on first-party usage telemetry or file-activity tracking. Crash reporting requires opt-in and is off by default. [Privacy Policy](../PRIVACY.md) · [Security Policy and private reporting](../SECURITY.md)
 
-The Foundation requires installation-time privacy disclosure and disable controls for applicable data transfers. Tell the Foundation how free-tier sponsor requests work and show the actual installer during review. The current NSIS configuration provides no dedicated privacy page or sponsor opt-out at installation. Address applicable requirements with the Foundation before signing. Third-party services publish their own policies. [Telegram](https://telegram.org/privacy) · [Adsterra](https://adsterra.com/privacy-policy-managed/) · [PayPal](https://www.paypal.com/us/legalhub/paypal/privacy-full) · [Cloudflare](https://www.cloudflare.com/privacypolicy/)
+The Foundation requires installation-time privacy disclosure and disable controls for applicable data transfers. Address applicable requirements with the Foundation before signing. Third-party services publish their own policies. [Telegram](https://telegram.org/privacy) · [Cloudflare](https://www.cloudflare.com/privacypolicy/)
 
 After Foundation approval and the first verified signed release, add the following linked credit and a **Code Signing Policy** link to the README, product download page (`Docs/Telegram-Drive.html`) and release notes. Use the wording “Free code signing provided by SignPath.io, certificate by SignPath Foundation.” Use the [SignPath.io](https://signpath.io/) and [SignPath Foundation](https://signpath.org/) destinations for those names.
 
@@ -59,7 +59,7 @@ The build signs with the hardened runtime and the existing `entitlements.plist`,
 
 ## Windows signing configuration
 
-Set up **one** provider. A partial provider configuration or simultaneous SignPath and Azure configuration fails the Windows build. With neither configured, the workflow warns and permits an unsigned build during the transition. Azure is an alternative selected by configuration. A failed signing request stops that build. The Tauri updater key verifies application updates. The application continues to use its existing identifier and supporter credential service, `com.cameronamer.telegramdrive` and `com.cameronamer.telegramdrive.supporter` respectively.
+Set up **one** provider. A partial provider configuration or simultaneous SignPath and Azure configuration fails the Windows build. With neither configured, the workflow warns and permits an unsigned build during the transition. Azure is an alternative selected by configuration. A failed signing request stops that build. The Tauri updater key verifies application updates. The application continues to use its existing identifier, `com.cameronamer.telegramdrive`.
 
 ### SignPath Foundation
 
@@ -105,14 +105,9 @@ The application executable and the installer are signed and timestamped. A later
 Run these on real machines before publishing the first signed release. They are not automated.
 
 1. **Update from the last unsigned release.** Install the previous release, sign in, then update in the app. The session, settings, encryption vault, and folder layout must be unchanged.
-2. **Supporter activation survives the update.** On a machine with an active $5 lifetime activation, update and confirm the supporter status is still active and no sponsor placement appears. On macOS the first signed build has a new code identity, so the system may ask once for permission to read the existing Keychain items.
-   - Choosing **Always Allow** must restore the activation with no further prompts.
-   - Choosing **Deny**, or dismissing the prompt, must not show advertisements or a purchase prompt to an existing purchaser. The stored entitlement token still verifies without the Keychain; only refresh and recovery-code display need it.
-   - If either case fails, do not publish. Existing purchasers must never be asked to pay again.
-3. **Recovery code.** Restore the activation with its recovery code on a second machine running the signed build.
-4. **Windows 11 Smart App Control.** Use the proposed first SignPath-signed candidate, `v4.6.0-rc.1`, on a clean device with Smart App Control **On**. Download via a browser. Check the publisher and timestamp on the setup executable, installed app and uninstaller. Exercise a clean install and launch, an upgrade from the previous installation and its first launch, and uninstallation. Record any block and the affected filename. Record browser/SmartScreen reputation prompts separately. Complete the supporter and recovery checks above before requiring signing on stable tags. [Microsoft’s Smart App Control test guide](https://learn.microsoft.com/windows/apps/develop/smart-app-control/test-your-app-with-smart-app-control)
-5. **macOS Gatekeeper.** Download the notarized candidate with a browser on a clean Mac. Gatekeeper must allow opening it without the unidentified-developer dialog.
+2. **Windows 11 Smart App Control.** Use a signed candidate on a clean device with Smart App Control **On**. Download via a browser. Check the publisher and timestamp on the setup executable, installed app and uninstaller. Exercise a clean install and launch, an upgrade from the previous installation and its first launch, and uninstallation. Record any block and the affected filename. Record browser/SmartScreen reputation prompts separately. [Microsoft’s Smart App Control test guide](https://learn.microsoft.com/windows/apps/develop/smart-app-control/test-your-app-with-smart-app-control)
+3. **macOS Gatekeeper.** Download the notarized candidate with a browser on a clean Mac. Gatekeeper must allow opening it without the unidentified-developer dialog.
 
 ## Rehearsal
 
-Local assurance exercises configuration and artifact handling with synthetic inputs. Foundation approval and an owner-authorized, protected public RC tag are prerequisites for the first real SignPath run. Keep the release hold active pending installed-device and supporter acceptance.
+Local assurance exercises configuration and artifact handling with synthetic inputs. Foundation approval and an owner-authorized, protected public RC tag are prerequisites for the first real SignPath run. Keep the release hold active pending installed-device acceptance.

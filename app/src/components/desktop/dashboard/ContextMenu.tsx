@@ -1,11 +1,12 @@
 import { sanitizeDisplayName } from '../../../utils/displayName';
 import i18n from '../../../i18n';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Eye, HardDrive, Trash2, FolderOpen, Pencil, Play, FileText, Link, Copy, ArrowRightLeft, Star, Pin } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { Eye, HardDrive, Trash2, FolderOpen, Pencil, Play, FileText, Link, Copy, ArrowRightLeft, Star, Pin, Layers, Tag, ExternalLink } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { TelegramFile, TelegramFolder } from '../../../types';
 import { toast } from 'sonner';
-import { describeFileActions, resolvePublicFolderUsername } from './fileActionDescriptors';
+import { describeFileActions, isSplitMediaCandidate, resolvePublicFolderUsername } from './fileActionDescriptors';
 import { requestFileOrganization } from '../../../services/workspace';
 
 interface ContextMenuProps {
@@ -16,6 +17,8 @@ interface ContextMenuProps {
     onDownload: () => void;
     onDelete: () => void;
     onPreview: () => void;
+    onLocalPlayer?: () => void;
+    onLocalPlayerFull?: () => void;
     onShare?: () => void;
     onRename?: () => void;
     onMove?: () => void;
@@ -23,18 +26,24 @@ interface ContextMenuProps {
     activeFolderId?: number | null;
     onToggleFavorite?: () => void;
     onTogglePinned?: () => void;
+    onMergeLegacySplit?: () => void;
+    onGroupSplit?: () => void;
+    onEditTags?: () => void;
 }
 
-export function ContextMenu({ x, y, file, onClose, onDownload, onDelete, onPreview, onShare, onRename, onMove, folders, activeFolderId, onToggleFavorite, onTogglePinned }: ContextMenuProps) {
+export function ContextMenu({ x, y, file, onClose, onDownload, onDelete, onPreview, onLocalPlayer, onLocalPlayerFull, onShare, onRename, onMove, folders, activeFolderId, onToggleFavorite, onTogglePinned, onMergeLegacySplit, onGroupSplit, onEditTags }: ContextMenuProps) {
     const [adjustedPos, setAdjustedPos] = useState({ x, y });
     const menuRef = useRef<HTMLDivElement>(null);
+    const onCloseRef = useRef(onClose);
+    onCloseRef.current = onClose;
     const { t } = useTranslation();
     const actions = describeFileActions(file);
+    const splitCandidate = isSplitMediaCandidate(file);
 
     // Adjust position to stay in bounds
     useLayoutEffect(() => {
-        if (menuRef.current) {
-            const rect = menuRef.current.getBoundingClientRect();
+        const adjust = () => { if (menuRef.current) {
+            const rect = { width: menuRef.current.offsetWidth, height: menuRef.current.offsetHeight };
             let newX = x;
             let newY = y;
 
@@ -44,40 +53,53 @@ export function ContextMenu({ x, y, file, onClose, onDownload, onDelete, onPrevi
             if (y + rect.height > window.innerHeight) {
                 newY = y - rect.height;
             }
-            setAdjustedPos({ x: newX, y: newY });
-        }
+            setAdjustedPos({ x: Math.max(8, Math.min(newX, window.innerWidth - rect.width - 8)), y: Math.max(8, Math.min(newY, window.innerHeight - rect.height - 8)) });
+        } };
+        adjust();
+        const observer = new ResizeObserver(adjust);
+        if (menuRef.current) observer.observe(menuRef.current);
+        return () => observer.disconnect();
     }, [x, y]);
 
-    // Close on outside click — ignore clicks inside the menu so button handlers can fire
     useEffect(() => {
-        const handleClick = (e: MouseEvent) => {
+        let armed = false;
+        const timer = window.setTimeout(() => { armed = true; }, 0);
+        const handlePointerDown = (e: PointerEvent) => {
+            if (!armed) return;
             if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-                onClose();
+                onCloseRef.current();
             }
         };
-        const handleResize = () => onClose();
+        const handleResize = () => onCloseRef.current();
+        const handleKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') onCloseRef.current();
+        };
         const handleContextMenu = (e: MouseEvent) => {
+            if (!armed) return;
             if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-                onClose();
+                onCloseRef.current();
             }
         };
 
-        window.addEventListener('click', handleClick, true);
+        window.addEventListener('pointerdown', handlePointerDown, true);
         window.addEventListener('resize', handleResize);
+        window.addEventListener('keydown', handleKeyDown);
         window.addEventListener('contextmenu', handleContextMenu, true);
 
         return () => {
-            window.removeEventListener('click', handleClick, true);
+            window.clearTimeout(timer);
+            window.removeEventListener('pointerdown', handlePointerDown, true);
             window.removeEventListener('resize', handleResize);
+            window.removeEventListener('keydown', handleKeyDown);
             window.removeEventListener('contextmenu', handleContextMenu, true);
         };
-    }, [onClose]);
+    }, []);
 
-    return (
+    return createPortal(
         <div
             ref={menuRef}
-            className="quiet-menu fixed z-50 flex min-w-[220px] flex-col gap-0.5 p-1.5 animate-in fade-in zoom-in-95 duration-100"
-            style={{ left: adjustedPos.x, top: adjustedPos.y }}
+            className="quiet-menu fixed z-[100] flex min-w-[220px] max-w-[calc(100vw-16px)] max-h-[calc(100dvh-16px)] overflow-y-auto overscroll-contain flex-col gap-0.5 p-1.5 animate-in fade-in duration-100 [&>*]:shrink-0"
+            style={{ left: adjustedPos.x, top: adjustedPos.y, maxHeight: 'calc(100dvh - 16px)', maxWidth: 'calc(100vw - 16px)', boxSizing: 'border-box' }}
             onClick={(e) => e.stopPropagation()}
             onContextMenu={(e) => e.preventDefault()}
         >
@@ -112,12 +134,15 @@ export function ContextMenu({ x, y, file, onClose, onDownload, onDelete, onPrevi
                     {t('files.open')}
                 </button>
             )}
+            {actions.previewAction === 'play' && onLocalPlayer && <button className="quiet-menu-item" onClick={onLocalPlayer}><Play className="h-4 w-4" />{t('viewer.use_local_player')}</button>}
+            {actions.previewAction === 'play' && onLocalPlayerFull && (file.split_media?.parts.length ?? 0) > 1 && <button className="quiet-menu-item" onClick={onLocalPlayerFull}><ExternalLink className="h-4 w-4" />{t('viewer.open_full_movie')}</button>}
 
             <button onClick={onDownload} className="flex items-center gap-2 px-2 py-1.5 text-sm text-telegram-text hover:bg-telegram-hover rounded transition-colors text-left w-full">
                 <HardDrive className="w-4 h-4 text-green-500" />
                 {t('files.download')}
             </button>
 
+            {!actions.isFolder && onEditTags && <button onClick={onEditTags} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm text-telegram-text hover:bg-telegram-hover"><Tag className="h-4 w-4 text-telegram-primary" />{t('tag_ui.edit')}</button>}
             {!actions.isFolder && onToggleFavorite && (
                 <button onClick={onToggleFavorite} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm text-telegram-text transition-colors hover:bg-telegram-hover">
                     <Star className={`h-4 w-4 ${file.is_favorite ? 'fill-amber-400 text-amber-400' : 'text-amber-400'}`} />
@@ -182,6 +207,14 @@ export function ContextMenu({ x, y, file, onClose, onDownload, onDelete, onPrevi
                 </button>
             )}
 
+            {(splitCandidate || actions.previewAction === 'play') && !file.split_media && onGroupSplit && <button onClick={onGroupSplit} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm text-telegram-text hover:bg-telegram-hover"><Layers className="h-4 w-4 text-purple-400" />{t('files.group_split_display')}</button>}
+            {splitCandidate && (!file.split_media || file.split_media.is_legacy_ungrouped) && onMergeLegacySplit && (
+                <button onClick={onMergeLegacySplit} className="flex items-center gap-2 px-2 py-1.5 text-sm text-telegram-text hover:bg-telegram-hover rounded transition-colors text-left w-full">
+                    <Layers className="w-4 h-4 text-purple-400" />
+                    {t('files.merge_legacy_split')}
+                </button>
+            )}
+
             {actions.canRename && onRename && (
                 <button onClick={onRename} className="flex items-center gap-2 px-2 py-1.5 text-sm text-telegram-text hover:bg-telegram-hover rounded transition-colors text-left w-full">
                     <Pencil className="w-4 h-4 text-blue-400" />
@@ -202,6 +235,6 @@ export function ContextMenu({ x, y, file, onClose, onDownload, onDelete, onPrevi
                 <Trash2 className="w-4 h-4" />
                 {t('files.delete')}
             </button>
-        </div>
+        </div>, document.body
     );
 }

@@ -1,8 +1,11 @@
 import {useTranslation} from 'react-i18next';
-import { FormEvent, useCallback, useRef, useState } from 'react';
+import { FormEvent, lazy, Suspense, useCallback, useRef, useState } from 'react';
 import { FolderPlus, Info, X } from 'lucide-react';
 import { useModalFocus } from '../../../hooks/useModalFocus';
+import { useSettings } from '../../../context/SettingsContext';
 import i18n from '../../../i18n';
+
+const ExistingChannelHelp = lazy(() => import('./ExistingChannelHelp'));
 
 interface CreateFolderDialogProps {
     onClose: () => void;
@@ -11,6 +14,7 @@ interface CreateFolderDialogProps {
 
 export function CreateFolderDialog({ onClose, onCreate }: CreateFolderDialogProps) {
     useTranslation();
+    const { settings, hasStoredSettings } = useSettings();
     const [name, setName] = useState('');
     const [saving, setSaving] = useState(false);
     const panelRef = useRef<HTMLFormElement>(null);
@@ -42,12 +46,19 @@ export function CreateFolderDialog({ onClose, onCreate }: CreateFolderDialogProp
                 <div className="space-y-4 p-5">
                     <label className="block text-sm font-medium text-app-text">
                         {i18n.t("files.folder_name")}
-                        <input autoFocus data-modal-autofocus value={name} onChange={(event) => setName(event.target.value)} maxLength={120} placeholder="e.g. Project files" className="quiet-control mt-2 h-10 w-full border border-app-border bg-app-surface-sunken px-3 text-sm text-app-text outline-none focus:border-app-accent" />
+                        <input autoFocus data-modal-autofocus value={name} onChange={(event) => setName(event.target.value)} maxLength={120} placeholder={i18n.t('ui_copy.create_folder_placeholder')} className="quiet-control mt-2 h-10 w-full border border-app-border bg-app-surface-sunken px-3 text-sm text-app-text outline-none focus:border-app-accent" />
                     </label>
                     <div className="flex gap-3 rounded-lg border border-app-border-subtle bg-app-surface-sunken/30 p-3 text-xs leading-5 text-app-text-secondary">
                         <Info className="mt-0.5 h-4 w-4 shrink-0 text-app-accent" />
-                        <span>This creates a private Telegram channel that Telegram Drive presents as a folder. Its files remain in your Telegram account.</span>
+                        <span>{i18n.t('ui_copy.create_folder_hint')}</span>
                     </div>
+                    {hasStoredSettings && settings.showExistingFolderTip && (
+                        <div className="rounded-lg border border-app-border-subtle bg-app-surface-sunken/20 px-2">
+                            <Suspense fallback={<div className="min-h-11" aria-hidden="true" />}>
+                                <ExistingChannelHelp />
+                            </Suspense>
+                        </div>
+                    )}
                 </div>
                 <footer className="flex justify-end gap-3 border-t border-app-border-subtle px-5 py-4">
                     <button type="button" onClick={onClose} className="quiet-control px-4 py-2.5 text-sm font-medium text-app-text-secondary hover:text-app-text">{i18n.t("common.cancel")}</button>

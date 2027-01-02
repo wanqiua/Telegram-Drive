@@ -2,6 +2,8 @@ import { expect, test, type Page } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
 
 const site = 'http://127.0.0.1:4173/mirror/';
+// This standalone document fixture intentionally retains its 4173 origin.
+// Navigation, route interception and its mirror requests share the same site.
 const documentPath = fileURLToPath(new URL('../../Docs/Telegram-Drive.html', import.meta.url));
 const releases = 'https://github.com/caamer20/Telegram-Drive/releases';
 const installer = releases + '/download/v9.8.7/Telegram-Drive_9.8.7_x64-setup.exe';
@@ -43,7 +45,7 @@ async function visit(page: Page, data: unknown) {
   return { errors, remote, updateRequests };
 }
 
-test('release site loads its same-origin mirror and offers only matching public installers', async ({ page }) => {
+test('release site loads its same-origin mirror and offers only matching public installers', { tag: '@dev-fixture' }, async ({ page }) => {
   const { remote, errors, updateRequests } = await visit(page, manifest);
   expect(remote).toEqual([]);
   await expect(page.locator('#releaseTag')).toContainText('9.8.7');
@@ -53,7 +55,7 @@ test('release site loads its same-origin mirror and offers only matching public 
   expect(links.join(' ')).not.toMatch(/example\.invalid|Updater\.app|old\.deb|unsigned\.rpm/);
   await expect(page.locator('meta[name="referrer"]')).toHaveAttribute('content', 'no-referrer');
   await expect(page.locator('meta[http-equiv="Content-Security-Policy"]')).toHaveAttribute('content', /connect-src 'self'/);
-  await expect(page.locator('body')).toContainText('Settings → Lifetime License');
+  await expect(page.locator('body')).not.toContainText(/Lifetime License|PayPal|Adsterra/i);
   await expect(page.locator('body')).not.toContainText('bind to loopback by default');
   for (const port of ['8550', '8551']) await expect(page.locator('#faq')).toContainText('127.0.0.1:' + port);
   await expect(page.getByRole('link', { name: 'SHA256SUMS.txt' })).toHaveAttribute('href', releases + '/download/v9.8.7/SHA256SUMS.txt');
@@ -62,7 +64,7 @@ test('release site loads its same-origin mirror and offers only matching public 
 });
 
 for (const unavailable of [true, false]) {
-  test(`a ${unavailable ? 'missing' : 'malformed'} update manifest keeps the static download links`, async ({ page }) => {
+  test(`a ${unavailable ? 'missing' : 'malformed'} update manifest keeps the static download links`, { tag: '@dev-fixture' }, async ({ page }) => {
     const { errors, remote, updateRequests } = await visit(page, unavailable ? null : { ...manifest, version: '../invalid' });
     expect(remote).toEqual([]);
     await expect(page.locator('#releaseDate')).toHaveText('GitHub release details are temporarily unavailable');
@@ -80,7 +82,7 @@ for (const unavailable of [true, false]) {
   });
 }
 
-test('the hero shader pauses offscreen and on visibility changes, then resumes', async ({ page }) => {
+test('the hero shader pauses offscreen and on visibility changes, then resumes', { tag: '@dev-fixture' }, async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await page.addInitScript(() => {
     const draw = WebGLRenderingContext.prototype.drawArrays;

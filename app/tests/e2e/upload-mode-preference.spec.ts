@@ -5,6 +5,14 @@ import { desktopFixture, nativeCalls, openSettings } from './desktop-413-fixture
 // native boundary verifies upload intent, not native encryption or live Telegram.
 const pickerPaths = ['/fixtures/First.txt', '/fixtures/Second.mp4'];
 
+test('new video uploads default to media while a deliberate file preference is preserved', async ({ page }) => {
+  await desktopFixture(page, { pickedUploadPaths: pickerPaths, settings: { uploadProtectionPreference: 'standard' } });
+  await ready(page);
+  await page.getByRole('button', { name: 'Upload', exact: true }).click();
+  const requests = await expectQueued(page);
+  expect(requests.find((item: any) => item.filename === 'Second.mp4').videoUploadMode).toBe('media');
+});
+
 async function ready(page: Page) {
   await page.goto('/');
   await expect(page.getByText('Holiday folder photo.jpg', { exact: true })).toBeVisible({ timeout: 30_000 });
@@ -76,7 +84,6 @@ test('resetting preferences restores Ask every time', async ({ page }) => {
   await openEncryptionSettings(page);
   await expect(preference(page)).toHaveValue('standard');
   await page.getByRole('button', { name: 'Reset to Defaults', exact: true }).click();
-  await page.getByRole('button', { name: 'No thanks', exact: true }).click();
   await page.getByRole('button', { name: 'Skip drive introduction', exact: true }).click();
   await expect(preference(page)).toHaveValue('ask');
   await page.keyboard.press('Escape');
@@ -118,7 +125,6 @@ test('a failed preference read requires an explicit choice rather than a saved a
   await ready(page);
   expect((await nativeCalls(page, 'cmd_reload_missing_settings')).length).toBeGreaterThan(0);
   expect(await nativeCalls(page, 'cmd_transfer_set_limits')).toHaveLength(0);
-  await page.getByRole('button', { name: 'No thanks', exact: true }).click();
   await page.getByRole('button', { name: 'Skip drive introduction', exact: true }).click();
   await page.getByRole('button', { name: 'Upload', exact: true }).click();
   await expect(chooser(page)).toBeVisible();
@@ -133,7 +139,7 @@ test('a failed preference read requires an explicit choice rather than a saved a
   await expect(page.getByRole('switch', { name: 'Strict upload order' })).toBeChecked();
   await expect.poll(async () => (await nativeCalls(page, 'cmd_transfer_set_limits')).at(-1)?.args.strictUploadOrder).toBe(true);
   const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('desktop-e2e-stores')!)['settings.json'].settings);
-  expect(saved).toMatchObject({ strictUploadOrder: true, uploadProtectionPreference: 'standard', crashReportingConsentSeen: true, driveTourSeen: true });
+  expect(saved).toMatchObject({ strictUploadOrder: true, uploadProtectionPreference: 'standard', driveTourSeen: true });
 });
 
 for (const encryptionDefaultMode of ['standard', 'vault', 'passphrase', 'vault_and_passphrase']) {
@@ -309,11 +315,11 @@ test('an upload requested before preference hydration waits and uses the saved e
   await desktopFixture(page, { holdSettings: true, pickedUploadPaths: pickerPaths, vault: { exists: true, is_unlocked: true }, settings: { uploadProtectionPreference: 'encrypted', encryptionDefaultMode: 'vault', encryptionProtectMetadata: false } });
   await page.goto('/');
   await expect.poll(async () => (await nativeCalls(page, 'plugin:store|get')).filter(call => call.args.rid === 'settings.json' && call.args.key === 'settings').length).toBeGreaterThan(0);
-  await page.getByRole('button', { name: 'Upload', exact: true }).click();
-  await expect(page.getByRole('dialog')).toBeVisible();
+  await expect(page.getByRole('status')).toBeVisible();
   await expect(chooser(page)).toHaveCount(0);
   expect(await nativeCalls(page, 'cmd_transfer_enqueue_many')).toHaveLength(0);
   await page.evaluate(() => (window as any).__desktopTest.releaseSettings());
+  await page.getByRole('button', { name: 'Upload', exact: true }).click();
   for (const request of await expectQueued(page)) expect(request).toMatchObject({ protectionMode: 'vault', protectMetadata: false });
   await expect(chooser(page)).toHaveCount(0);
 });
@@ -368,13 +374,26 @@ test('pending protected preparation cannot enqueue files after switching account
   expect(await nativeCalls(page, 'cmd_unlock_vault')).toHaveLength(0);
 });
 
+test('Windows Recents offers folder upload from Preferences when folder compression is enabled', async ({ page }) => {
+  await desktopFixture(page, { pickedUploadFolder: '/fixtures/Archive', settings: { uploadProtectionPreference: 'standard', zipFolders: true } });
+  await ready(page);
+  await expect(page.getByRole('heading', { name: 'Recents', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Preferences', exact: true }).click();
+  const uploadFolder = page.getByRole('menu').getByRole('button', { name: 'Upload Folder', exact: true });
+  await expect(uploadFolder).toBeVisible();
+  await uploadFolder.click();
+  expect((await expectQueued(page))[0]).toMatchObject({ filename: 'Archive.zip', folderId: 9, ownerId: '101', protectionMode: 'standard' });
+});
+
 test('Always Standard applies to native drops, zipped folders and URL uploads', async ({ page }) => {
   await desktopFixture(page, { nativeDrag: true, pickedUploadFolder: '/fixtures/Archive', settings: { uploadProtectionPreference: 'standard', zipFolders: true } });
   await ready(page);
   await page.evaluate(() => (window as any).__desktopTest.emit('tauri://drag-drop', { paths: ['/fixtures/Dropped.txt'], position: { x: 300, y: 300 } }));
   expect((await expectQueued(page))[0]).toMatchObject({ filename: 'Dropped.txt', folderId: 9, protectionMode: 'standard' });
-  await page.getByRole('button', { name: 'Preferences', exact: true }).click();
-  await page.getByRole('menu').getByRole('button', { name: 'Upload Folder', exact: true }).click();
+  await page.getByRole('button', { name: 'Close Transfers', exact: true }).click();
+  await page.getByRole('group', { name: 'Photos', exact: true }).getByText('Photos', { exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Photos', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Upload Folder...', exact: true }).click();
   expect((await expectQueued(page, 2))[0]).toMatchObject({ filename: 'Archive.zip', folderId: 9, protectionMode: 'standard' });
   await page.getByRole('button', { name: 'Preferences', exact: true }).click();
   await page.getByRole('menu').getByRole('button', { name: 'Remote Upload', exact: true }).click();

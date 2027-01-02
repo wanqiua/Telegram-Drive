@@ -3,7 +3,8 @@ import { version as appVersion } from '../../package.json';
 import { invoke } from '@tauri-apps/api/core';
 import type { DesktopTransferJob, TransferDirection, TransferKind, TransferStatus } from './desktopTransferEngine';
 
-export type TransferErrorCategory = 'network' | 'rate_limit' | 'unlock' | 'source_missing' | 'storage' | 'integrity' | 'account' | 'interrupted' | 'persistence' | 'cancelled' | 'other';
+import type { TransferErrorCategory } from '../types/desktopTransfers';
+export type { TransferErrorCategory } from '../types/desktopTransfers';
 export interface ActivityJob extends DesktopTransferJob {
   ownerId: string;
   errorCategory?: TransferErrorCategory | null;

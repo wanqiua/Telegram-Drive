@@ -183,7 +183,7 @@ export function useTelegramConnection(onLogoutParent: () => void) {
                 if (folderSyncIsFresh && !needsReconnectScan.current) return;
                 await handleSyncFoldersRef.current?.(true);
             })().finally(() => {
-                syncInFlightRef.current = null;
+                if (syncInFlightRef.current === request) syncInFlightRef.current = null;
             });
             syncInFlightRef.current = request;
             return request;
@@ -240,7 +240,7 @@ export function useTelegramConnection(onLogoutParent: () => void) {
             queryClient.clear();
             clearImageMemoryCaches();
             // Legacy installs can read either store. Remove only the Telegram
-            // sign-in fields, never unrelated settings or supporter credentials.
+            // sign-in fields, never unrelated settings or credentials.
             const cleanup = await Promise.allSettled([
                 invoke('cmd_clean_cache'),
                 // Profile logout clears only the outgoing native credential.
@@ -253,10 +253,10 @@ export function useTelegramConnection(onLogoutParent: () => void) {
                 }),
             ]);
             if (cleanup.some(result => result.status === 'rejected')) {
-                toast.warning('Signed out, but some local cleanup could not finish.');
+                toast.warning(t('notifications.signout_cleanup_incomplete'));
             }
         } catch (error) {
-            if (signedOut) toast.warning('Signed out, but some local cleanup could not finish.');
+            if (signedOut) toast.warning(t('notifications.signout_cleanup_incomplete'));
             else toast.error(userFacingError(error, t));
         } finally {
             if (progress !== undefined) toast.dismiss(progress);
@@ -265,31 +265,43 @@ export function useTelegramConnection(onLogoutParent: () => void) {
         }
     };
 
-    const handleSyncFolders = async (silentParam?: boolean | unknown) => {
+    const scanSequence = useRef(0);
+    const [scanState, setScanState] = useState<'idle'|'running'|'done'|'error'|'cancelled'>('idle');
+    const cancelFolderScan = () => {
+        scanSequence.current++;
+        syncInFlightRef.current = null;
+        setIsSyncing(false);
+        setScanState('cancelled');
+    };
+    const handleSyncFolders = async (silentParam?: boolean | unknown, propagate = false) => {
         const silent = silentParam === true;
         if (!store) return;
+        const sequence = ++scanSequence.current;
         setIsSyncing(true);
+        setScanState('running');
         try {
             const ownerId = await refreshAccountId();
-            if (!ownerId) return;
+            if (sequence !== scanSequence.current) return;
+            if (!ownerId) throw new Error('ACCOUNT_REQUIRED');
             const scannedSession = verifiedFolderSession.current;
             const foundFolders = await invoke<TelegramFolder[]>('cmd_scan_folders', { ownerId });
-            if (verifiedFolderSession.current !== scannedSession) return;
+            if (sequence !== scanSequence.current || verifiedFolderSession.current !== scannedSession) return;
             needsReconnectScan.current = false;
             setFolders(foundFolders);
             await store.set('folders', foundFolders);
             await store.set('foldersLastSyncedAt', Date.now());
             await store.save();
             await fetchGroups();
-            if (!silent) {
-                toast.success("Folders and groups synchronized.");
-            }
+            if (sequence !== scanSequence.current || verifiedFolderSession.current !== scannedSession) return;
+            setScanState('done');
+            if (!silent) toast.success(t('notifications.folders_groups_synced'));
         } catch (e) {
-            if (!silent) {
-                toast.error(userFacingError(e, t));
-            }
+            if (sequence !== scanSequence.current) return;
+            setScanState('error');
+            if (propagate) throw e;
+            if (!silent) toast.error(userFacingError(e, t));
         } finally {
-            setIsSyncing(false);
+            if (sequence === scanSequence.current) setIsSyncing(false);
         }
     };
 
@@ -318,7 +330,7 @@ export function useTelegramConnection(onLogoutParent: () => void) {
             const newFolder = await invoke<TelegramFolder>('cmd_create_folder', { name, ownerId: folderSession.owner });
             if (!isCurrent()) throw new Error('ACCOUNT_CHANGED');
             await rememberFolders([...currentFolders.current.filter(folder => folder.id !== newFolder.id), newFolder]);
-            if (isCurrent()) toast.success(`Folder "${name}" created.`);
+            if (isCurrent()) toast.success(t('notifications.folder_created', { name }));
         } catch (e) {
             if (isCurrent()) toast.error(userFacingError(e, t));
             throw e;
@@ -327,8 +339,8 @@ export function useTelegramConnection(onLogoutParent: () => void) {
 
     const handleFolderDelete = async (folderId: number, folderName: string) => {
         if (!isCurrent() || !await confirm({
-            title: "Delete Folder",
-            message: `Are you sure you want to delete "${folderName}"?\nThis will delete the channel on Telegram.`,
+            title: t('notifications.delete_folder_title'),
+            message: t('notifications.delete_folder_confirm', { name: folderName }),
             confirmText: i18n.t("files.delete"),
             variant: 'danger'
         })) return;
@@ -339,14 +351,14 @@ export function useTelegramConnection(onLogoutParent: () => void) {
             if (!isCurrent()) return;
             await rememberFolders(currentFolders.current.filter(f => f.id !== folderId));
             if (isCurrent() && activeFolderId === folderId) await handleSetActiveFolderId(null);
-            if (isCurrent()) toast.success(`Folder "${folderName}" deleted.`);
+            if (isCurrent()) toast.success(t('notifications.folder_deleted', { name: folderName }));
         } catch (e: unknown) {
             if (!isCurrent()) return;
             if ((e instanceof Error ? e.message : e) === `Folder/Chat ${folderId} not found`) {
                 if (await confirm({
-                    title: "Folder Not Found",
-                    message: `Folder "${folderName}" not found on Telegram (it may have been deleted externally).\nRemove from this app?`,
-                    confirmText: "Remove",
+                    title: t('notifications.folder_not_found_title'),
+                    message: t('notifications.folder_not_found_body', { name: folderName }),
+                    confirmText: t('common.remove'),
                     variant: 'info'
                 })) {
                     if (!isCurrent()) return;
@@ -368,7 +380,7 @@ export function useTelegramConnection(onLogoutParent: () => void) {
             await invoke('cmd_rename_folder', { folderId, newName, ownerId: folderSession.owner });
             if (!isCurrent()) throw new Error('ACCOUNT_CHANGED');
             await rememberFolders(currentFolders.current.map(f => f.id === folderId ? { ...f, name: newName } : f));
-            if (isCurrent()) toast.success(`Folder renamed to "${newName}".`);
+            if (isCurrent()) toast.success(t('notifications.folder_renamed', { name: newName }));
         } catch (e) {
             if (isCurrent()) toast.error(userFacingError(e, t));
             throw e;
@@ -379,7 +391,7 @@ export function useTelegramConnection(onLogoutParent: () => void) {
         if (!makePublic) {
             const confirmed = await confirm({
                 title: i18n.t("files.make_private"),
-                message: "Making this channel private will remove its public username. Any shared t.me links will stop working immediately.",
+                message: t('notifications.make_private_confirm'),
                 confirmText: i18n.t("files.make_private"),
                 variant: 'danger'
             });
@@ -399,10 +411,10 @@ export function useTelegramConnection(onLogoutParent: () => void) {
                 await store.set('folders', newFolders);
                 await store.save();
             }
-            toast.success(makePublic ? 'Channel is now public' : 'Channel is now private');
+            toast.success(makePublic ? t('notifications.channel_now_public') : t('notifications.channel_now_private'));
             return updated;
         } catch (e) {
-            toast.error(`Failed to toggle visibility: ${e}`);
+            toast.error(t('notifications.toggle_visibility_failed', { error: String(e) }));
             throw e;
         }
     };
@@ -414,7 +426,7 @@ export function useTelegramConnection(onLogoutParent: () => void) {
             });
             return info;
         } catch (e) {
-            toast.error(`Failed to get invite link: ${e}`);
+            toast.error(t('notifications.invite_link_failed', { error: String(e) }));
             throw e;
         }
     };
@@ -433,7 +445,7 @@ export function useTelegramConnection(onLogoutParent: () => void) {
             const id = await invoke<number>('cmd_create_group', { name, colorHex });
             const newGroup: FolderGroup = { id, name, color_hex: colorHex, display_order: groups.length };
             setGroups(prev => [...prev, newGroup]);
-            toast.success(`Group "${name}" created.`);
+            toast.success(t('notifications.group_created', { name }));
         } catch (e) {
             toast.error(userFacingError(e, t));
         }
@@ -444,7 +456,7 @@ export function useTelegramConnection(onLogoutParent: () => void) {
             await invoke('cmd_delete_group', { groupId });
             setGroups(prev => prev.filter(g => g.id !== groupId));
             setFolders(prev => prev.map(f => f.group_id === groupId ? { ...f, group_id: null } : f));
-            toast.success("Group deleted.");
+            toast.success(t('notifications.group_deleted'));
         } catch (e) {
             toast.error(userFacingError(e, t));
         }
@@ -454,7 +466,7 @@ export function useTelegramConnection(onLogoutParent: () => void) {
         try {
             await invoke('cmd_update_group', { groupId, name, colorHex });
             setGroups(prev => prev.map(g => g.id === groupId ? { ...g, name, color_hex: colorHex } : g));
-            toast.success("Group updated.");
+            toast.success(t('notifications.group_updated'));
         } catch (e) {
             toast.error(userFacingError(e, t));
         }
@@ -506,7 +518,7 @@ export function useTelegramConnection(onLogoutParent: () => void) {
         groups,
         activeFolderId,
         setActiveFolderId: handleSetActiveFolderId,
-        isSyncing,
+        isSyncing, scanState, cancelFolderScan,
         isConnected,
         handleLogout,
         handleSyncFolders,

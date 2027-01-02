@@ -124,6 +124,7 @@ pub(crate) async fn run(root: &Path, request: &Value) -> Result<Value> {
             store.remember_local_file(&FileMetadata {
                 is_multipart: false,
                 part_count: None,
+                split_media: None,
                 document_id: None,
                 id,
                 folder_id: None,
@@ -193,6 +194,7 @@ pub(crate) fn pack(root: &Path, request: &Value) -> Result<Value> {
         let metadata = FileMetadata {
             is_multipart: false,
             part_count: None,
+            split_media: None,
             document_id: None,
             id: i as i64 + 1,
             folder_id: None,

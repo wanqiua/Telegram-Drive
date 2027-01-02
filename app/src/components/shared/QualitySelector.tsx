@@ -53,10 +53,10 @@ export function QualitySelector({
                         : 'text-white/40 hover:text-white/70 border border-transparent'
                 }`}
                 title={adaptiveMode
-                    ? 'Adaptive mode: ON — auto-adjusts quality'
+                    ? t('viewer.adaptive_on')
                     : isTranscodeAvailable
-                        ? 'Adaptive mode: OFF — manual quality'
-                        : 'Adaptive mode disabled (requires FFmpeg/HLS)'}
+                        ? t('viewer.adaptive_off')
+                        : t('viewer.adaptive_disabled')}
                 disabled={!isTranscodeAvailable}
             >
                 <Wifi className="w-3 h-3" />

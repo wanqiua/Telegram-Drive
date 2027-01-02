@@ -1,9 +1,8 @@
 //! Telegram inventory, protected metadata, folder scans and search.
 
-use crate::commands::utils::{map_error, media_size, resolve_peer};
+use crate::commands::utils::{media_size, resolve_peer};
 use crate::crypto::envelope::header::EnvelopeHeader;
 use crate::crypto::policy;
-use crate::crypto::registry::{EncryptedFileRecord, EncryptedFileState};
 use crate::crypto::secret::SecretKey;
 use crate::db::DbConnection;
 use crate::models::{FileMetadata, FolderMetadata};
@@ -11,7 +10,6 @@ use crate::TelegramState;
 use grammers_client::types::{Media, Peer};
 use grammers_tl_types as tl;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use tauri::{Emitter, Manager, State};
 
@@ -66,123 +64,10 @@ pub(crate) fn protected_sync_metadata(
     })
 }
 
-pub(crate) fn protection_mode_from_header(header: &EnvelopeHeader) -> Result<&'static str, String> {
-    let has_vault = header
-        .key_slots
-        .iter()
-        .any(|slot| slot.kind == policy::SlotKind::Vault as u8);
-    let has_passphrase = header
-        .key_slots
-        .iter()
-        .any(|slot| slot.kind == policy::SlotKind::Passphrase as u8);
-    match (has_vault, has_passphrase) {
-        (true, true) => Ok("vault_and_passphrase"),
-        (true, false) => Ok("vault"),
-        (false, true) => Ok("passphrase"),
-        (false, false) => Err("Encrypted file has no supported unlock slot".to_string()),
-    }
-}
-
-pub(super) fn registry_record_from_header(
-    folder_id: Option<i64>,
-    message_id: i32,
-    remote_name: String,
-    ciphertext_size: u64,
-    header_bytes: Vec<u8>,
-    reconciliation_state: &str,
-) -> Result<EncryptedFileRecord, String> {
-    let header = EnvelopeHeader::parse(&header_bytes).map_err(|error| error.to_string())?;
-    let expected_size = crate::crypto::envelope::length::calculate_ciphertext_length(
-        header.core.total_plaintext_length,
-        header.core.chunk_size,
-        header.core.header_length,
-    )
-    .map_err(|error| error.to_string())?;
-    if expected_size != ciphertext_size {
-        return Err("Encrypted envelope length does not match Telegram media size".to_string());
-    }
-    let protection_mode = protection_mode_from_header(&header)?.to_string();
-    let header_sha256 = Sha256::digest(&header_bytes).to_vec();
-    Ok(EncryptedFileRecord {
-        folder_key: folder_id
-            .map(|id| id.to_string())
-            .unwrap_or_else(|| "home".to_string()),
-        message_id,
-        file_uuid: header.core.file_uuid.to_vec(),
-        envelope_version: header.core.format_version,
-        cipher_suite: header.core.cipher_suite,
-        ciphertext_size,
-        plaintext_size: Some(header.core.total_plaintext_length),
-        remote_name,
-        key_profile_id: Some(protection_mode.clone()),
-        protection_mode,
-        metadata_protected: header.core.encrypted_metadata_length > 0,
-        header_blob: Some(header_bytes),
-        header_sha256: Some(header_sha256),
-        record_state: EncryptedFileState::Active,
-        reconciliation_state: reconciliation_state.to_string(),
-        created_at: crate::app_time::unix_seconds(),
-        last_verified_at: None,
-    })
-}
-
-pub(crate) async fn probe_tdenc2_header(
-    account: &crate::workspace::AccountGuard,
-    client: &grammers_client::Client,
-    media: &Media,
-) -> Result<Vec<u8>, String> {
-    let mut download = client
-        .iter_download(media)
-        .chunk_size(policy::MAX_HEADER_LENGTH as i32);
-    let mut probe = crate::workspace::envelope_cache::HeaderProbe::default();
-    loop {
-        account.validate()?;
-        let chunk = download
-            .next()
-            .await
-            .map_err(|e| map_error(&e))?
-            .ok_or_else(|| "Encrypted envelope ended before its header was complete".to_string())?;
-        account.validate()?;
-        if let Some(header) = probe.push(&chunk)? {
-            return Ok(header);
-        }
-    }
-}
-
-pub(super) async fn resolve_remote_envelope_with_probe(
-    account: &crate::workspace::AccountGuard,
-    folder_id: Option<i64>,
-    message_id: i32,
-    media: &Media,
-    caption: &str,
-    probe: impl std::future::Future<Output = Result<Vec<u8>, String>>,
-) -> Result<Option<EncryptedFileRecord>, String> {
-    use crate::workspace::envelope_cache;
-    account.validate()?;
-    let Media::Document(document) = media else {
-        return Ok(None);
-    };
-    if !envelope_cache::suspected_envelope(document.name(), caption) {
-        return Ok(None);
-    }
-    let identity = envelope_cache::RemoteEnvelopeIdentity {
-        owner: account.owner,
-        folder: folder_id,
-        message: message_id,
-        document: document.id(),
-        ciphertext_size: media_size(media),
-    };
-    let header = envelope_cache::resolve(account, &identity, probe).await?;
-    registry_record_from_header(
-        folder_id,
-        message_id,
-        document.name().to_string(),
-        identity.ciphertext_size,
-        header,
-        "owner_document_bound",
-    )
-    .map(Some)
-}
+pub(crate) use crate::file_service::{
+    probe_tdenc2_header, protection_mode_from_header, registry_record_from_header,
+    resolve_remote_envelope_with_probe,
+};
 
 #[cfg(desktop)]
 const LISTING_HEADER_DEFERRED: &str =
@@ -303,7 +188,11 @@ struct FolderChunkPublisher<'a> {
 }
 
 impl FolderChunkPublisher<'_> {
-    async fn publish(&self, files: Vec<FileMetadata>) -> Result<Vec<FileMetadata>, String> {
+    async fn publish(
+        &self,
+        files: Vec<FileMetadata>,
+        tag_keys: &[String],
+    ) -> Result<Vec<FileMetadata>, String> {
         crate::workspace::record_chunk(self.publication, &files, self.peer, self.request_id)
             .await?;
         crate::commands::file_inventory::upsert_inventory_chunk(
@@ -315,6 +204,7 @@ impl FolderChunkPublisher<'_> {
         )
         .await?;
         self.publication.output(self.crypto, &files, || {
+            crate::file_tags::emit_changes(self.app, &self.publication.account, tag_keys)?;
             let _ = self.app.emit(
                 "folder-load-chunk",
                 FolderLoadPayload {
@@ -334,6 +224,7 @@ pub(crate) struct InventoryMetadataReader<'a> {
     pub client: &'a grammers_client::Client,
     pub folder: Option<i64>,
     pub vault_key: Option<&'a SecretKey>,
+    changed_tag_keys: std::collections::BTreeSet<String>,
     #[cfg(desktop)]
     header_budget: ListingHeaderBudget,
 }
@@ -349,9 +240,33 @@ impl<'a> InventoryMetadataReader<'a> {
             client,
             folder,
             vault_key,
+            changed_tag_keys: Default::default(),
             #[cfg(desktop)]
             header_budget: ListingHeaderBudget::default(),
         }
+    }
+    pub(crate) fn import_tags(&mut self, key: &str, caption: &str) -> Result<(), String> {
+        if crate::file_tags::import(self.account, key, caption)? {
+            self.changed_tag_keys.insert(key.into());
+        }
+        Ok(())
+    }
+    pub(crate) fn take_tag_changes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.changed_tag_keys)
+            .into_iter()
+            .collect()
+    }
+    pub(crate) fn emit_tag_changes(
+        &mut self,
+        app: &tauri::AppHandle,
+        ticket: &crate::file_inventory::RevisionTicket,
+    ) -> Result<(), String> {
+        let keys: Vec<_> = self.changed_tag_keys.iter().cloned().collect();
+        ticket.with(self.account, || {
+            crate::file_tags::emit_changes(app, self.account, &keys)
+        })?;
+        self.changed_tag_keys.clear();
+        Ok(())
     }
     pub(crate) async fn read(
         &mut self,
@@ -373,9 +288,11 @@ impl<'a> InventoryMetadataReader<'a> {
             Kind::Ordinary => {}
         }
         let (is_favorite, is_pinned) = flags;
+        workspace_account.validate()?;
+        let key = crate::workspace::store::file_key(folder_id, msg.id().into());
+        self.import_tags(&key, msg.text())?;
         #[cfg(desktop)]
         let header_budget = &mut self.header_budget;
-        workspace_account.validate()?;
         if let Some(doc) = msg.media() {
             let declared_size = media_size(&doc);
             let (mut name, mut size, mut mime, mut ext, remote_document_name) = match &doc {
@@ -384,11 +301,7 @@ impl<'a> InventoryMetadataReader<'a> {
                     // Prefer the message caption (set by rename via EditMessage) over the
                     // document's built-in filename attribute, so renames persist across refreshes.
                     let caption = msg.text();
-                    let display_name = if caption.is_empty() {
-                        doc_name.clone()
-                    } else {
-                        caption.to_string()
-                    };
+                    let display_name = crate::file_tags::display_name(caption, &doc_name);
                     let m = d.mime_type().map(|s| s.to_string());
                     // Extension always from the original document name for correct file-type icon
                     let e = std::path::Path::new(&doc_name)
@@ -531,6 +444,7 @@ impl<'a> InventoryMetadataReader<'a> {
             Ok(Some(FileMetadata {
                 is_multipart: false,
                 part_count: None,
+                split_media: None,
                 id: file_id_i64,
                 document_id: crate::workspace::content_hash::plaintext_document_id(
                     &doc,
@@ -563,229 +477,308 @@ pub async fn cmd_get_files(
     state: State<'_, TelegramState>,
     crypto_state: State<'_, crate::crypto::state::CryptoState>,
 ) -> Result<FolderLoadResult, String> {
-    let db_pool = app_handle.state::<DbConnection>();
-    let root = app_handle
-        .path()
-        .app_data_dir()
-        .map_err(|e| e.to_string())?;
-    let workspace_account = crate::workspace::AccountGuard::open(&root, owner_id.as_deref())?;
-    let scan_started_at = std::time::Instant::now();
-    let request_id = match request_id {
-        Some(request_id) if !request_id.trim().is_empty() && request_id.len() <= 128 => request_id,
-        Some(_) => return Err("A valid file-load request identifier is required".to_string()),
-        None => format!("legacy-{}", crate::app_time::unix_nanos()),
-    };
-    let inventory_key = crate::commands::file_inventory::folder_key(folder_id);
-    let registration_key = format!("{}:{inventory_key}", workspace_account.owner);
-    let active_file_loads = state.active_file_loads.clone();
-    active_file_loads
-        .write()
-        .await
-        .insert(registration_key.clone(), request_id.clone());
-
-    let result = async {
-        let client_opt = { state.client.lock().await.clone() };
-        workspace_account.validate()?;
-        let client = match client_opt {
-            Some(client) => client,
-            None => {
-                let mut active = active_file_loads.write().await;
-                if active
-                    .get(&registration_key)
-                    .is_some_and(|current| current == &request_id)
-                {
-                    active.remove(&registration_key);
-                }
-                return Err("Client not connected".to_string());
+    crate::async_task::boxed(|| async move {
+        let db_pool = app_handle.state::<DbConnection>();
+        let workspace_account = file_mutation_account(&app_handle, owner_id.as_deref())?;
+        let scan_started_at = std::time::Instant::now();
+        let request_id = match request_id {
+            Some(request_id) if !request_id.trim().is_empty() && request_id.len() <= 128 => {
+                request_id
             }
+            Some(_) => return Err("A valid file-load request identifier is required".to_string()),
+            None => format!("legacy-{}", crate::app_time::unix_nanos()),
         };
+        let inventory_key = crate::commands::file_inventory::folder_key(folder_id);
+        let registration_key = format!("{}:{inventory_key}", workspace_account.owner);
+        let active_file_loads = state.active_file_loads.clone();
+        active_file_loads
+            .write()
+            .await
+            .insert(registration_key.clone(), request_id.clone());
 
-        workspace_account.validate_client(&client).await?;
-        let activity_flags =
-            crate::commands::file_activity::folder_flags(&workspace_account, folder_id).await?;
-
-        let peer = match resolve_peer(&client, folder_id, &state.peer_cache).await {
-            Ok(peer) => peer,
-            Err(error) => {
-                let mut active = active_file_loads.write().await;
-                if active
-                    .get(&registration_key)
-                    .is_some_and(|current| current == &request_id)
-                {
-                    active.remove(&registration_key);
+        let mut pending_tag_keys = std::collections::BTreeSet::<String>::new();
+        let mut tag_ticket = None;
+        let result = async {
+            let client_opt = { state.client.lock().await.clone() };
+            workspace_account.validate()?;
+            let client = match client_opt {
+                Some(client) => client,
+                None => {
+                    let mut active = active_file_loads.write().await;
+                    if active
+                        .get(&registration_key)
+                        .is_some_and(|current| current == &request_id)
+                    {
+                        active.remove(&registration_key);
+                    }
+                    return Err("Client not connected".to_string());
                 }
-                return Err(error);
-            }
-        };
-        let credential = crypto_state.current_credential().ok();
-        let (vault_session, vault_key) = match credential {
-            Some((session, key)) => (Some(session), Some(key)),
-            None => (None, None),
-        };
-        workspace_account.validate()?;
+            };
 
-        let listing = crate::file_inventory::messages_refresh(
-            &workspace_account,
-            state.inner(),
-            folder_id,
-            force_poll.unwrap_or(false),
-        )
-        .await?;
-        let publication = crate::file_inventory::Publication {
-            account: workspace_account.clone(),
-            ticket: listing.ticket,
-            credential: vault_session,
-        };
-        let publisher = FolderChunkPublisher {
-            app: &app_handle,
-            publication: &publication,
-            crypto: crypto_state.inner(),
-            peer: &peer,
-            folder_id,
-            request_id: &request_id,
-            database: db_pool.inner(),
-        };
-        let mut msgs = listing.rows.iter();
-        let mut last_msg_id: Option<i32> = None;
-        let mut file_count = 0usize;
-        let mut scan_complete = listing.complete;
-        const FILE_CHUNK_SIZE: usize = 50;
-        const FILE_CHUNK_MAX_LATENCY: std::time::Duration = std::time::Duration::from_millis(400);
+            workspace_account.validate_client(&client).await?;
+            let activity_flags =
+                crate::commands::file_activity::folder_flags(&workspace_account, folder_id).await?;
 
-        let mut chunk = Vec::new();
-        let mut all_files = Vec::new();
-        let mut last_chunk_emitted = std::time::Instant::now();
-        let mut metadata_reader = InventoryMetadataReader::new(
-            &workspace_account,
-            &client,
-            folder_id,
-            vault_key.as_ref(),
-        );
-
-        loop {
-            let next_message = msgs.next();
-            let Some(msg) = next_message else {
-                break;
+            let peer = match resolve_peer(&client, folder_id, &state.peer_cache).await {
+                Ok(peer) => peer,
+                Err(error) => {
+                    let mut active = active_file_loads.write().await;
+                    if active
+                        .get(&registration_key)
+                        .is_some_and(|current| current == &request_id)
+                    {
+                        active.remove(&registration_key);
+                    }
+                    return Err(error);
+                }
+            };
+            let credential = crypto_state.current_credential().ok();
+            let (vault_session, vault_key) = match credential {
+                Some((session, key)) => (Some(session), Some(key)),
+                None => (None, None),
             };
             workspace_account.validate()?;
 
-            if active_file_loads
-                .read()
-                .await
-                .get(&registration_key)
-                .is_none_or(|current| current != &request_id)
-            {
-                log::info!(
-                    "Cancelled stale file scan request {} for folder {} after {:?}",
-                    request_id,
-                    inventory_key,
-                    scan_started_at.elapsed()
-                );
-                return Ok(FolderLoadResult::incomplete(
-                    &workspace_account,
-                    folder_id,
-                    &request_id,
-                ));
-            }
+            let listing = crate::file_inventory::messages_refresh(
+                &workspace_account,
+                state.inner(),
+                folder_id,
+                force_poll.unwrap_or(false),
+            )
+            .await?;
+            tag_ticket = Some(listing.ticket.clone());
+            let publication = crate::file_inventory::Publication {
+                account: workspace_account.clone(),
+                ticket: listing.ticket,
+                credential: vault_session,
+            };
+            let publisher = FolderChunkPublisher {
+                app: &app_handle,
+                publication: &publication,
+                crypto: crypto_state.inner(),
+                peer: &peer,
+                folder_id,
+                request_id: &request_id,
+                database: db_pool.inner(),
+            };
+            let mut msgs = listing.rows.iter();
+            let mut last_msg_id: Option<i32> = None;
+            let mut file_count = 0usize;
+            let mut scan_complete = listing.complete;
+            const FILE_CHUNK_SIZE: usize = 50;
+            const FILE_CHUNK_MAX_LATENCY: std::time::Duration =
+                std::time::Duration::from_millis(400);
 
-            // Prevent infinite loop if API returns same message ID
-            let current_msg_id = msg.id();
-            if let Some(last_id) = last_msg_id {
-                if current_msg_id == last_id {
-                    scan_complete = false;
+            let mut chunk = Vec::new();
+            let mut all_files = Vec::new();
+            let mut last_chunk_emitted = std::time::Instant::now();
+            let mut metadata_reader = InventoryMetadataReader::new(
+                &workspace_account,
+                &client,
+                folder_id,
+                vault_key.as_ref(),
+            );
+            #[cfg(desktop)]
+            let split_plan = crate::media_split::plan_account_split_groups(
+                &listing.rows,
+                &workspace_account,
+                folder_id,
+            )?;
+
+            loop {
+                let next_message = msgs.next();
+                let Some(msg) = next_message else {
                     break;
-                }
-            }
-            last_msg_id = Some(current_msg_id);
+                };
+                workspace_account.validate()?;
 
-            if let Some(file) = metadata_reader
-                .read(
-                    msg,
-                    activity_flags
-                        .get(&msg.id())
-                        .copied()
-                        .unwrap_or((false, false)),
-                )
-                .await?
-            {
-                chunk.push(file);
-                file_count += 1;
-
-                if chunk.len() >= FILE_CHUNK_SIZE
-                    || last_chunk_emitted.elapsed() >= FILE_CHUNK_MAX_LATENCY
+                if active_file_loads
+                    .read()
+                    .await
+                    .get(&registration_key)
+                    .is_none_or(|current| current != &request_id)
                 {
-                    let active = active_file_loads.read().await;
-                    if active
-                        .get(&registration_key)
-                        .is_none_or(|current| current != &request_id)
-                    {
-                        return Ok(FolderLoadResult::incomplete(
-                            &workspace_account,
-                            folder_id,
-                            &request_id,
-                        ));
+                    log::info!(
+                        "Cancelled stale file scan request {} for folder {} after {:?}",
+                        request_id,
+                        inventory_key,
+                        scan_started_at.elapsed()
+                    );
+                    return Ok(FolderLoadResult::incomplete(
+                        &workspace_account,
+                        folder_id,
+                        &request_id,
+                    ));
+                }
+
+                // Prevent infinite loop if API returns same message ID
+                let current_msg_id = msg.id();
+                if let Some(last_id) = last_msg_id {
+                    if current_msg_id == last_id {
+                        scan_complete = false;
+                        break;
                     }
-                    all_files.extend(publisher.publish(std::mem::take(&mut chunk)).await?);
-                    drop(active);
-                    last_chunk_emitted = std::time::Instant::now();
+                }
+                last_msg_id = Some(current_msg_id);
+
+                #[cfg(desktop)]
+                if split_plan.secondary_ids.contains(&current_msg_id) {
+                    continue;
+                }
+                #[cfg(desktop)]
+                let split_group = split_plan.primary_map.get(&current_msg_id);
+                let flags = activity_flags
+                    .get(&current_msg_id)
+                    .copied()
+                    .unwrap_or((false, false));
+                #[cfg(desktop)]
+                let flags = if let Some(group) = split_group {
+                    group
+                        .metadata
+                        .parts
+                        .iter()
+                        .fold((false, false), |acc, part| {
+                            let (fav, pin) = activity_flags
+                                .get(&part.message_id)
+                                .copied()
+                                .unwrap_or((false, false));
+                            (acc.0 || fav, acc.1 || pin)
+                        })
+                } else {
+                    flags
+                };
+
+                let metadata = metadata_reader.read(msg, flags).await;
+                pending_tag_keys.extend(metadata_reader.take_tag_changes());
+                if let Some(file) = metadata? {
+                    #[cfg(desktop)]
+                    let mut file = file;
+                    #[cfg(desktop)]
+                    if let Some(group) = split_group {
+                        file.name = group.display_name.clone();
+                        file.size = group.total_size;
+                        file.part_count = Some(group.metadata.parts.len());
+                        file.split_media = Some(group.metadata.clone());
+                        if group.metadata.caption_message_id != current_msg_id {
+                            let primary_key = crate::workspace::store::file_key(
+                                folder_id,
+                                i64::from(current_msg_id),
+                            );
+                            let imported =
+                                metadata_reader.import_tags(&primary_key, &group.caption_text);
+                            pending_tag_keys.extend(metadata_reader.take_tag_changes());
+                            imported?;
+                        }
+                    }
+                    chunk.push(file);
+                    file_count += 1;
+
+                    if chunk.len() >= FILE_CHUNK_SIZE
+                        || last_chunk_emitted.elapsed() >= FILE_CHUNK_MAX_LATENCY
+                    {
+                        let active = active_file_loads.read().await;
+                        if active
+                            .get(&registration_key)
+                            .is_none_or(|current| current != &request_id)
+                        {
+                            return Ok(FolderLoadResult::incomplete(
+                                &workspace_account,
+                                folder_id,
+                                &request_id,
+                            ));
+                        }
+                        let tag_keys: Vec<_> = pending_tag_keys.iter().cloned().collect();
+                        all_files.extend(
+                            publisher
+                                .publish(std::mem::take(&mut chunk), &tag_keys)
+                                .await?,
+                        );
+                        pending_tag_keys.clear();
+                        drop(active);
+                        last_chunk_emitted = std::time::Instant::now();
+                    }
                 }
             }
-        }
 
-        if !chunk.is_empty() {
+            if !chunk.is_empty() {
+                let active = active_file_loads.read().await;
+                if active
+                    .get(&registration_key)
+                    .is_none_or(|current| current != &request_id)
+                {
+                    return Ok(FolderLoadResult::incomplete(
+                        &workspace_account,
+                        folder_id,
+                        &request_id,
+                    ));
+                }
+                let tag_keys: Vec<_> = pending_tag_keys.iter().cloned().collect();
+                all_files.extend(
+                    publisher
+                        .publish(std::mem::take(&mut chunk), &tag_keys)
+                        .await?,
+                );
+                pending_tag_keys.clear();
+                drop(active);
+            }
+
+            // Hold the generation write lock across finalization. A newer request can
+            // neither register nor persist its first chunk while this scan prunes rows.
+            let active = active_file_loads.write().await;
+            let request_is_current = active
+                .get(&registration_key)
+                .is_some_and(|current| current == &request_id);
+            let response = finalize_folder_scan(
+                &publication,
+                crypto_state.inner(),
+                folder_id,
+                &request_id,
+                all_files,
+                request_is_current && scan_complete,
+                db_pool.inner().clone(),
+            )
+            .await?;
+            drop(active);
+            log::info!(
+                "File scan request {} for folder {} completed with {} files in {:?} (complete={})",
+                request_id,
+                inventory_key,
+                file_count,
+                scan_started_at.elapsed(),
+                scan_complete
+            );
+
+            Ok(response)
+        }
+        .await;
+        if result.is_err() && !pending_tag_keys.is_empty() {
             let active = active_file_loads.read().await;
             if active
                 .get(&registration_key)
-                .is_none_or(|current| current != &request_id)
+                .is_some_and(|current| current == &request_id)
             {
-                return Ok(FolderLoadResult::incomplete(
-                    &workspace_account,
-                    folder_id,
-                    &request_id,
-                ));
+                if let Some(ticket) = tag_ticket {
+                    let keys = pending_tag_keys.into_iter().collect::<Vec<_>>();
+                    // These tags already committed before the metadata or chunk
+                    // failed. Notify only the current account/request, without
+                    // publishing metadata or replacing the original scan error.
+                    let _ = ticket.with(&workspace_account, || {
+                        crate::file_tags::emit_changes(&app_handle, &workspace_account, &keys)
+                    });
+                }
             }
-            all_files.extend(publisher.publish(std::mem::take(&mut chunk)).await?);
-            drop(active);
         }
-
-        // Hold the generation write lock across finalization. A newer request can
-        // neither register nor persist its first chunk while this scan prunes rows.
-        let active = active_file_loads.write().await;
-        let request_is_current = active
+        // Every exit (including a persistence error) retires only this request.
+        let mut active = active_file_loads.write().await;
+        if active
             .get(&registration_key)
-            .is_some_and(|current| current == &request_id);
-        let response = finalize_folder_scan(
-            &publication,
-            crypto_state.inner(),
-            folder_id,
-            &request_id,
-            all_files,
-            request_is_current && scan_complete,
-            db_pool.inner().clone(),
-        )
-        .await?;
-        drop(active);
-        log::info!(
-            "File scan request {} for folder {} completed with {} files in {:?} (complete={})",
-            request_id,
-            inventory_key,
-            file_count,
-            scan_started_at.elapsed(),
-            scan_complete
-        );
-
-        Ok(response)
-    }
-    .await;
-    // Every exit (including a persistence error) retires only this request.
-    let mut active = active_file_loads.write().await;
-    if active
-        .get(&registration_key)
-        .is_some_and(|current| current == &request_id)
-    {
-        active.remove(&registration_key);
-    }
-    result
+            .is_some_and(|current| current == &request_id)
+        {
+            active.remove(&registration_key);
+        }
+        result
+    })
+    .await
 }
 
 #[tauri::command]
@@ -815,142 +808,95 @@ pub async fn cmd_scan_folders(
     state: State<'_, TelegramState>,
     db_pool: State<'_, DbConnection>,
 ) -> Result<Vec<FolderMetadata>, String> {
-    let scan_started_at = std::time::Instant::now();
-    let account = file_mutation_account(&app, owner_id.as_deref())?;
-    let _lock = FOLDER_OPERATIONS.lock().await;
-    let client = folder_client(&state, &account).await?;
-    let layout_scope = Some((account.root.clone(), Some(account.owner)));
-    let scope_for_known = layout_scope.clone();
-    let known_account = account.clone();
-    let known_folder_ids = crate::db::with_connection(db_pool.inner().clone(), move |connection| {
-        known_account.validate()?;
-        crate::commands::folder_groups::prepare_layout(connection, scope_for_known.as_ref())?;
-        let mut statement = connection
-            .prepare("SELECT channel_id FROM folder_metadata")
-            .map_err(|error| error.to_string())?;
-        let mut ids = HashSet::new();
-        while statement.next().map_err(|error| error.to_string())? == sqlite::State::Row {
-            ids.insert(
-                statement
-                    .read::<i64, _>(0)
-                    .map_err(|error| error.to_string())?,
-            );
-        }
-        Ok(ids)
-    })
-    .await?;
-
-    let mut folders = Vec::new();
-    let mut dialogs = client.iter_dialogs();
-    let mut legacy_candidates = Vec::new();
-    let dialog_stream = async_stream::try_stream! {
-        while let Some(dialog) = dialogs.next().await.map_err(|error| error.to_string())? {
-            yield dialog;
-        }
-    };
-
-    log::info!("Starting Folder Scan...");
-
-    let cache_len = crate::commands::utils::scan_peer_snapshot(
-        &state.peer_cache,
-        dialog_stream,
-        |dialog| {
-            let cached_peer = match &dialog.peer {
-                Peer::Channel(channel) => Some((channel.raw.id, dialog.peer.clone())),
-                Peer::User(user) => Some((user.raw.id(), dialog.peer.clone())),
-                _ => None,
-            };
-            match &dialog.peer {
-                Peer::Channel(c) => {
-                    let id = c.raw.id;
-
-                    let name = c.raw.title.clone();
-                    let access_hash = c.raw.access_hash.unwrap_or(0);
-
-                    log::debug!("[SCAN] Processing Channel: '{}' (ID: {})", name, id);
-
-                    // Strategy 1: Title
-                    if name.to_lowercase().contains("[td]") {
-                        log::info!(" -> MATCH via Title: {}", name);
-                        let display_name = name
-                            .replace(" [TD]", "")
-                            .replace(" [td]", "")
-                            .replace("[TD]", "")
-                            .replace("[td]", "")
-                            .trim()
-                            .to_string();
-                        let username = c.raw.username.clone();
-                        let is_public = username.is_some();
-                        folders.push(FolderMetadata {
-                            id,
-                            name: display_name,
-                            parent_id: None,
-                            username,
-                            is_public,
-                            group_id: None,
-                            display_order: 0,
-                        });
-                        return cached_peer;
-                    }
-
-                    // A channel already verified and persisted by a previous scan
-                    // does not need another GetFullChannel network round trip just
-                    // because it uses the legacy About marker.
-                    if known_folder_ids.contains(&id) {
-                        let username = c.raw.username.clone();
-                        folders.push(FolderMetadata {
-                            id,
-                            name,
-                            parent_id: None,
-                            is_public: username.is_some(),
-                            username,
-                            group_id: None,
-                            display_order: 0,
-                        });
-                        return cached_peer;
-                    }
-
-                    // Strategy 2: About. Unknown legacy candidates are checked in
-                    // a small bounded batch after dialog enumeration.
-                    if c.raw.creator {
-                        legacy_candidates.push((id, access_hash, name, c.raw.username.clone()));
-                    }
+    let task = crate::async_task::boxed(|| async move {
+        let scan_started_at = std::time::Instant::now();
+        let account = file_mutation_account(&app, owner_id.as_deref())?;
+        let _lock = FOLDER_OPERATIONS.lock().await;
+        let client = folder_client(&state, &account).await?;
+        let layout_scope = Some((account.root.clone(), Some(account.owner)));
+        let scope_for_known = layout_scope.clone();
+        let known_account = account.clone();
+        let known_folder_ids =
+            crate::db::with_connection(db_pool.inner().clone(), move |connection| {
+                known_account.validate()?;
+                crate::commands::folder_groups::prepare_layout(
+                    connection,
+                    scope_for_known.as_ref(),
+                )?;
+                let mut statement = connection
+                    .prepare("SELECT channel_id FROM folder_metadata")
+                    .map_err(|error| error.to_string())?;
+                let mut ids = HashSet::new();
+                while statement.next().map_err(|error| error.to_string())? == sqlite::State::Row {
+                    ids.insert(
+                        statement
+                            .read::<i64, _>(0)
+                            .map_err(|error| error.to_string())?,
+                    );
                 }
-                Peer::User(u) => {
-                    log::debug!("[SCAN] Cached User Peer: {}", u.raw.id());
-                }
-                peer => {
-                    log::debug!("[SCAN] Skipped Peer: {:?}", peer);
-                }
+                Ok(ids)
+            })
+            .await?;
+
+        let mut folders = Vec::new();
+        let mut dialogs = client.iter_dialogs();
+        let mut legacy_candidates = Vec::new();
+        let dialog_stream = async_stream::try_stream! {
+            while let Some(dialog) = dialogs.next().await.map_err(|error| error.to_string())? {
+                yield dialog;
             }
-            cached_peer
-        },
-        &account,
-    )
-    .await?;
+        };
 
-    use futures::stream::{self, StreamExt};
-    let legacy_results = stream::iter(legacy_candidates.into_iter().map(
-        |(id, access_hash, name, username)| {
-            let client = client.clone();
-            async move {
-                let channel = tl::enums::InputChannel::Channel(tl::types::InputChannel {
-                    channel_id: id,
-                    access_hash,
-                });
-                match client
-                    .invoke(&tl::functions::channels::GetFullChannel { channel })
-                    .await
-                {
-                    Ok(tl::enums::messages::ChatFull::Full(full)) => {
-                        let is_drive_folder = matches!(
-                            full.full_chat,
-                            tl::enums::ChatFull::Full(ref details)
-                                if details.about.contains("[telegram-drive-folder]")
-                        );
-                        if is_drive_folder {
-                            log::info!(" -> MATCH via About: {}", name);
-                            Some(FolderMetadata {
+        log::info!("Starting Folder Scan...");
+
+        let cache_len = crate::commands::utils::scan_peer_snapshot(
+            &state.peer_cache,
+            dialog_stream,
+            |dialog| {
+                let cached_peer = match &dialog.peer {
+                    Peer::Channel(channel) => Some((channel.raw.id, dialog.peer.clone())),
+                    Peer::User(user) => Some((user.raw.id(), dialog.peer.clone())),
+                    _ => None,
+                };
+                match &dialog.peer {
+                    Peer::Channel(c) => {
+                        let id = c.raw.id;
+
+                        let name = c.raw.title.clone();
+                        let access_hash = c.raw.access_hash.unwrap_or(0);
+
+                        log::debug!("[SCAN] Processing Channel: '{}' (ID: {})", name, id);
+
+                        // Strategy 1: Title
+                        if name.to_lowercase().contains("[td]") {
+                            log::info!(" -> MATCH via Title: {}", name);
+                            let display_name = name
+                                .replace(" [TD]", "")
+                                .replace(" [td]", "")
+                                .replace("[TD]", "")
+                                .replace("[td]", "")
+                                .trim()
+                                .to_string();
+                            let username = c.raw.username.clone();
+                            let is_public = username.is_some();
+                            folders.push(FolderMetadata {
+                                id,
+                                name: display_name,
+                                parent_id: None,
+                                username,
+                                is_public,
+                                group_id: None,
+                                display_order: 0,
+                            });
+                            return cached_peer;
+                        }
+
+                        // A channel already verified and persisted by a previous scan
+                        // does not need another GetFullChannel network round trip just
+                        // because it uses the legacy About marker.
+                        if known_folder_ids.contains(&id) {
+                            let username = c.raw.username.clone();
+                            folders.push(FolderMetadata {
                                 id,
                                 name,
                                 parent_id: None,
@@ -958,39 +904,93 @@ pub async fn cmd_scan_folders(
                                 username,
                                 group_id: None,
                                 display_order: 0,
-                            })
-                        } else {
+                            });
+                            return cached_peer;
+                        }
+
+                        // Strategy 2: About. Unknown legacy candidates are checked in
+                        // a small bounded batch after dialog enumeration.
+                        if c.raw.creator {
+                            legacy_candidates.push((id, access_hash, name, c.raw.username.clone()));
+                        }
+                    }
+                    Peer::User(u) => {
+                        log::debug!("[SCAN] Cached User Peer: {}", u.raw.id());
+                    }
+                    peer => {
+                        log::debug!("[SCAN] Skipped Peer: {:?}", peer);
+                    }
+                }
+                cached_peer
+            },
+            &account,
+        )
+        .await?;
+
+        use futures::stream::{self, StreamExt};
+        let legacy_results = stream::iter(legacy_candidates.into_iter().map(
+            |(id, access_hash, name, username)| {
+                let client = client.clone();
+                async move {
+                    let channel = tl::enums::InputChannel::Channel(tl::types::InputChannel {
+                        channel_id: id,
+                        access_hash,
+                    });
+                    match client
+                        .invoke(&tl::functions::channels::GetFullChannel { channel })
+                        .await
+                    {
+                        Ok(tl::enums::messages::ChatFull::Full(full)) => {
+                            let is_drive_folder = matches!(
+                                full.full_chat,
+                                tl::enums::ChatFull::Full(ref details)
+                                    if details.about.contains("[telegram-drive-folder]")
+                            );
+                            if is_drive_folder {
+                                log::info!(" -> MATCH via About: {}", name);
+                                Some(FolderMetadata {
+                                    id,
+                                    name,
+                                    parent_id: None,
+                                    is_public: username.is_some(),
+                                    username,
+                                    group_id: None,
+                                    display_order: 0,
+                                })
+                            } else {
+                                None
+                            }
+                        }
+                        Err(error) => {
+                            log::warn!(" -> Failed to get full info: {}", error);
                             None
                         }
                     }
-                    Err(error) => {
-                        log::warn!(" -> Failed to get full info: {}", error);
-                        None
-                    }
                 }
-            }
-        },
-    ))
-    .buffer_unordered(2)
-    .collect::<Vec<_>>()
-    .await;
-    folders.extend(legacy_results.into_iter().flatten());
+            },
+        ))
+        .buffer_unordered(2)
+        .collect::<Vec<_>>()
+        .await;
+        folders.extend(legacy_results.into_iter().flatten());
 
-    log::info!(
-        "Scan complete. Found {} folders. Peer cache size: {}. Elapsed: {:?}.",
-        folders.len(),
-        cache_len,
-        scan_started_at.elapsed()
-    );
+        log::info!(
+            "Scan complete. Found {} folders. Peer cache size: {}. Elapsed: {:?}.",
+            folders.len(),
+            cache_len,
+            scan_started_at.elapsed()
+        );
 
-    let catalog_account = account.clone();
-    // Enrich folders via the local DB
-    let enriched = crate::db::with_connection(db_pool.inner().clone(), move |conn| {
-        account.validate()?;
-        crate::commands::folder_groups::prepare_layout(conn, layout_scope.as_ref())?;
-        crate::commands::folder_groups::get_enriched_folders_internal(conn, folders)
-    })
-    .await?;
-    crate::commands::search::verified_catalog(&catalog_account, &enriched)?;
-    Ok(enriched)
+        let catalog_account = account.clone();
+        // Enrich folders via the local DB
+        let enriched = crate::db::with_connection(db_pool.inner().clone(), move |conn| {
+            account.validate()?;
+            crate::commands::folder_groups::prepare_layout(conn, layout_scope.as_ref())?;
+            crate::commands::folder_groups::get_enriched_folders_internal(conn, folders)
+        })
+        .await?;
+        crate::commands::search::verified_catalog(&catalog_account, &enriched)?;
+        Ok(enriched)
+    });
+    task.await
 }

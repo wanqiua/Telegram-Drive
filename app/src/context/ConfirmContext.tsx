@@ -23,7 +23,8 @@ export interface SecretPromptOptions {
 }
 
 interface ConfirmContextType {
-    confirm: (options: ConfirmOptions) => Promise<boolean>;
+    /** Resolves true (confirmed), false (cancelled), or null (dismissed because a newer request replaced it). */
+    confirm: (options: ConfirmOptions) => Promise<boolean | null>;
     dismissFileConfirmation: () => void;
     chooseDownloadCollision: () => Promise<DownloadCollisionPolicy | null>;
     /** Resolves with the entered secret, or null when the request is dismissed. */
@@ -37,15 +38,15 @@ const ConfirmContext = createContext<ConfirmContextType | undefined>(undefined);
 export function ConfirmProvider({ children }: { children: ReactNode }) {
     const [isOpen, setIsOpen] = useState(false);
     const [options, setOptions] = useState<ConfirmOptions>({ title: '', message: '' });
-    const pendingConfirm = useRef<{ resolve: (value: boolean) => void; listsFiles: boolean } | null>(null);
-    const finishConfirm = useCallback((value: boolean) => {
+    const pendingConfirm = useRef<{ resolve: (value: boolean | null) => void; listsFiles: boolean } | null>(null);
+    const finishConfirm = useCallback((value: boolean | null) => {
         setIsOpen(false);
         setOptions({ title: '', message: '' });
         pendingConfirm.current?.resolve(value);
         pendingConfirm.current = null;
     }, []);
     const dismissFileConfirmation = useCallback(() => {
-        if (pendingConfirm.current?.listsFiles) finishConfirm(false);
+        if (pendingConfirm.current?.listsFiles) finishConfirm(null);
     }, [finishConfirm]);
     const [collisionOpen, setCollisionOpen] = useState(false);
     const collisionResolve = useRef<((value: DownloadCollisionPolicy | null) => void) | null>(null);
@@ -75,11 +76,11 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
     };
 
     const confirm = (opts: ConfirmOptions) => {
-        pendingConfirm.current?.resolve(false);
+        pendingConfirm.current?.resolve(null);
         if (opts.variant === 'danger') triggerHaptic('warning');
         setOptions(opts);
         setIsOpen(true);
-        return new Promise<boolean>((resolve) => {
+        return new Promise<boolean | null>((resolve) => {
             pendingConfirm.current = { resolve, listsFiles: Boolean(opts.fileNames) };
         });
     };

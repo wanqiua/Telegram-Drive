@@ -26,7 +26,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, ReadBuf};
 use zeroize::Zeroizing;
 
 mod local;
-pub(crate) use local::{required, upload};
+pub(crate) use local::{existing, required, upload};
 
 pub(crate) struct Writer<'a> {
     pub key: Option<&'a SecretKey>,

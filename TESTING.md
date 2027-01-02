@@ -1,22 +1,25 @@
 # End-to-end testing
 
+The Windows profile suite also drives the migrated-proxy repair CLI through actual PowerShell processes. It verifies preview, conversion of enabled system routes to HTTP CONNECT, preservation of VPN/device preferences and session bytes, private configuration backups, repeat application, manual-proxy refusal and rejection of credential-bearing endpoint arguments. This fixture coverage is separate from live acceptance. On this Windows host, a real migrated account resumed through the configured loopback HTTP proxy and the installed application displayed its connected workspace and file listing without new authentication. This establishes that account/route on this build, not other accounts, proxy providers or platforms.
+
+Windows profile migration has a dedicated child-process/storage suite: `node --test scripts/e2e/windows-profile-migration.e2e.cjs`, also registered in `scripts/run-e2e.cjs`. It uses test-owned directories, committed SQLite WAL pages and random Windows Credential Manager targets to exercise preview, account and credential conflicts, file locks, junction refusal, complete profile copying, secondary credentials, repeat invocation and filesystem-failure rollback. It does not migrate real user accounts or establish live Telegram/installed-app acceptance. Non-Windows runs skip these Windows-only journeys. Usage and recovery are documented in [Windows profile migration](Docs/WINDOWS_PROFILE_MIGRATION.md).
+
 Behavioral regression testing uses E2E suites. New tests must exercise an application boundary and a meaningful user or service journey. Isolated function/component assertions, inline Rust unit modules, and Android JVM unit suites are retired. Historical review reports describe the checks available at the time; this document defines the current workflow.
 
 Release-tool E2E checks use OpenSSL to create a temporary loopback TLS certificate. On Windows, Git for Windows can supply OpenSSL.
 
 ## Automatic CI coverage
 
-On application changes, End-to-end and bundle assurance runs the complete Chromium suite (including visual journeys), Worker HTTP suite, release-tool checks, bundle budgets and Linux native E2Es. Desktop sync CI builds each platform and runs its Windows and macOS native suites. The localization workflow verifies catalogs and UI literals. The Visual regression workflow can be dispatched for visual journeys alone. A manual Supporter Service deployment verifies the Worker again before deployment. Release tags have their own verification before publication.
+On application changes, End-to-end and bundle assurance runs the complete Chromium suite (including visual journeys), release-tool checks, bundle budgets and Linux native E2Es. Desktop sync CI builds each platform and runs its Windows and macOS native suites. The localization workflow verifies catalogs and UI literals. The Visual regression workflow can be dispatched for visual journeys alone. Release tags have their own verification before publication.
 
 A settings-sync round trip covers the video filename-caption preference. Its optional field is inside the encrypted v1 payload. Older readers can restore the preferences they recognize, and older backups leave the device’s caption choice in place.
 
 ## Host verification
 
-Using Rust 1.93.1 and Node 22.20+ on the 22.x line or 24.12+ on the 24.x line, install JavaScript dependencies in `app/` and `supporter-service/`, the normal native build prerequisites, FFmpeg on each desktop platform for video upload journeys, and Playwright Chromium:
+Using Rust 1.93.1 and Node 22.20+ on the 22.x line or 24.12+ on the 24.x line, install JavaScript dependencies in `app/`, the normal native build prerequisites, FFmpeg on each desktop platform for video upload journeys, and Playwright Chromium:
 
 ```sh
 npm ci --prefix app
-npm ci --prefix supporter-service
 cd app
 npx playwright install chromium
 cd ..
@@ -25,7 +28,7 @@ node scripts/run-e2e.cjs
 
 Native folder-sync lifecycle journeys also run the real Tauri engine without creating a window, with a controlled Telegram readiness and remote-tree boundary. They preserve the actual local scanner, planner, SQLite mappings and shutdown behavior. On Linux, these journeys require a display; install `xvfb` and `xauth` and run the native command under `xvfb-run -a` on a headless host. The host runner does this automatically when `DISPLAY` is absent. This is not live Telegram or installed GUI acceptance.
 
-On Linux CI, install the browser system dependencies with `npx playwright install --with-deps chromium`. The top-level runner stops on the first failing suite. It never deploys the Worker, uses a real PayPal purchase, or signs in to a personal Telegram account.
+On Linux CI, install the browser system dependencies with `npx playwright install --with-deps chromium`. The top-level runner stops on the first failing suite. It does not sign in to a personal Telegram account.
 
 Individual suites:
 
@@ -33,11 +36,44 @@ Individual suites:
 | --- | --- | --- |
 | Browser | `npm run test:e2e --prefix app` | User journeys in Chromium, including existing visual/accessibility checks and full application flows; the Tauri/Telegram boundary is controlled by fixtures. |
 | Native | `cargo test --locked --manifest-path app/src-tauri/Cargo.toml --features native-e2e --test native_e2e` | Native child processes, real local storage, vault/envelope persistence and recovery drills, per-account folder layouts, sync planning and recorded results, resumable uploads, transfer retry policy, the redacted log file, private staging, download publication, and the loopback media, REST and WebDAV servers over real HTTP, using synthetic accounts and private temporary directories. |
-| Worker and application | `node --test scripts/e2e/supporter-token.e2e.mjs` | A supporter entitlement issued by the Worker in local workerd, verified by the application's own verifier in the native driver process. Uses a key pair generated for the run; needs both the Rust toolchain and `supporter-service` dependencies. |
-| Supporter service | `npm run test:e2e --prefix supporter-service` | Real HTTP requests to the production Worker in a local workerd runtime with migrated D1; only the external PayPal boundary is simulated. |
 | Release tools | `node scripts/e2e/assurance.e2e.cjs` | Shipped SBOM/checksum CLI processes, generated artifacts, independent checksum verification, invalid-input rejection, the dependency-baseline expiry check, the Android publication guard against real Git repositories, and mandatory route/chunk budget enforcement against generated bundle artifacts. |
+| Browser production tooling | `node --test scripts/e2e/browser-production.e2e.cjs` | Build and server child processes, exact compiled bytes over HTTP, stale/missing/modified build refusal, source-route refusal, port ownership and complete dual-project discovery. The build CLI is a synthetic fixture; actual Vite output is exercised by the browser projects. |
+| npm audit tooling | `node --test scripts/e2e/npm-audit.e2e.cjs` | The shipped checker launches a controlled npm process, verifies platform arguments and project directory, and refuses malformed/incomplete/service-error reports, new/stale exceptions and expired policy. The advisory service is synthetic; actual registry auditing remains the separate static check. |
+| IPC contract tooling | `node --test scripts/e2e/ipc-contract.e2e.cjs` | Runs the shipped checker in child processes over temporary source trees. It refuses missing platform registrations, unbounded dynamic invocations, duplicate commands and stale command inventories, while retaining enclosing cfg scopes, compatibility commands and Rust character literals. The normal static check scans the explicit file, transfer and account sources in the policy and every platform registration. |
 
-`npm test` is an alias for `test:e2e` in both JavaScript projects. `visual:test` and `visual:update` remain browser tooling aliases. The native E2E driver is feature-gated and is excluded from normal application builds.
+`npm test` is an alias for `test:e2e` in the application. `visual:test` and `visual:update` remain browser tooling aliases. The native E2E driver is feature-gated and is excluded from normal application builds.
+
+## Browser production and fixture modes
+
+`npm test` and `npm run test:e2e` use the same complete Chromium entry point. The runner first executes `build:verify` and records SHA-256 hashes of build inputs and output in `app/node_modules/.cache/telegram-drive/e2e-production-build.json`. Test metadata is excluded from the shipped `dist`. A failed build removes the old proof; an edit during building, changed lockfile/configuration/source, or modified output requires a fresh build.
+
+Playwright discovers every spec in two projects with complementary filters:
+
+| Project | Service | Owning journeys |
+| --- | --- | --- |
+| `production-journeys` | Dedicated verified static `dist` server at `http://127.0.0.1:4174` | Real app authentication, account isolation, browser transfers, tags, previews/media, settings, language catalogs and the RTL dashboard visual journey. The Tauri/Telegram boundary is controlled. Production source and DEV fixture URLs return 404. |
+| `dev-fixture` | Vite at `http://127.0.0.1:4173` | Explicitly tagged `@dev-fixture` journeys that need DEV pages, React refresh, source modules or source-load fault injection. The audit dependency is optimized at startup before parallel fixture navigation. |
+
+The original 267 registrations are retained exactly once: 214 production and 53 development. Entire fixture specs are `visual/{confirmation-dialog,design-gallery,download-collision,storage-cleanup,workspace-features}` and `e2e/organization-portability`; the four standalone `release-site` journeys deliberately retain their 4173 mirror origin for navigation, route interception and same-origin manifest requests. Mixed `dedup`, `e2e/accessibility`, `e2e/localization-ui`, `e2e/localization-completion` and `e2e/upload-protection` specs tag only the 12 development registrations. New ordinary application journeys default to production. Tag only a journey with an actual development dependency; no file-wide ignore is used.
+
+The 24-language lossless-catalog journey now shares the same verified 4174 build as the other production tests. It retains flat-key compatibility, delayed/malformed/failed resource recovery, timeout fencing and native-language publication checks. Two production application journeys additionally require compiled asset requests and absence of the DEV gallery/accessibility pages. Original visual thresholds, snapshots and CI failure-on-flaky behavior remain unchanged. Both servers refuse reuse of an existing instance.
+
+From the repository root:
+
+```powershell
+# Complete suite; builds and checks the current production artifacts first.
+npm run test:e2e --prefix app
+# Prepare once and verify the same artifacts before a subsequent run.
+npm run test:e2e:prepare --prefix app
+npm run test:e2e --prefix app '--' --prepared
+# Independent project runs; production needs the prepared current build.
+npm run test:e2e --prefix app '--' --prepared --project=production-journeys
+npm run test:e2e --prefix app '--' --project=dev-fixture
+# Discovery does not build or start either server.
+npm run test:e2e --prefix app '--' --list
+```
+
+Direct `npx playwright test --project=production-journeys` also requires `test:e2e:prepare` first; missing or stale artifacts fail explicitly. CI prepares with `test:e2e:prepare`, then runs the full suite with `--prepared` and uploads both projects' reports/traces. No development fixture entry is added to production. Browser fixtures do not establish native storage, live Telegram or device acceptance.
 
 ## Static checks and builds
 
@@ -47,20 +83,51 @@ E2E-only describes behavioral tests. Keep the independent checks that catch inva
 node scripts/check-rust-formatting.cjs
 node scripts/check-test-policy.cjs
 node scripts/check-app-security.cjs
+node scripts/check-ipc-contract.cjs
 node scripts/check-android-publication.cjs
 node scripts/check-baseline-expiry.cjs
+node scripts/check-npm-audit.cjs app
 npm run build:verify --prefix app
 npm run i18n:check --prefix app
-npm run check --prefix supporter-service
 cargo fmt --manifest-path app/src-tauri/Cargo.toml --all -- --check
 cargo clippy --locked --manifest-path app/src-tauri/Cargo.toml --features native-e2e --lib --all-targets -- -D warnings
 ```
 
-The dependency-assurance workflow remains mandatory for desktop publication. Release verification requires browser, native, and service E2E suites before creating a release. CI also builds the normal application on Windows, Linux, and macOS. Unit-test line-coverage floors have been retired; a green E2E run must not be presented as 100% code or feature coverage.
+The dependency-assurance workflow remains mandatory for desktop publication. Release verification requires browser and native E2E suites before creating a release. CI also builds the normal application on Windows, Linux, and macOS. Unit-test line-coverage floors have been retired; a green E2E run must not be presented as 100% code or feature coverage.
 
 ## Device and external-service acceptance
 
+Upload split lifecycle regressions can be run separately with
+`cargo test --locked --manifest-path app/src-tauri/Cargo.toml --features native-e2e --test native_e2e media_split_lifecycle`.
+They cover per-part generation and release, partial retries, uncertain publication,
+confirmed batches, missing sources, cleanup retries, real FFmpeg cancellation,
+selected-root persistence and aggregate volume admission. The remote Telegram
+boundary and available-space sensor are controlled; media, payload files, local
+storage and child processes remain real. These journeys do not establish live
+Telegram, installed-player behavior or an actually full host disk.
+
+Desktop playback, split-upload recognition, real-time rates and external-player
+journeys are described in [MEDIA_PLAYBACK_ACCEPTANCE.md](Docs/MEDIA_PLAYBACK_ACCEPTANCE.md).
+Browser journeys use real media and a separate window with a controlled native
+boundary; native journeys retain the durable queue, inventory, storage, FFmpeg
+and child processes. Actual Telegram and installed-player acceptance remains
+separate.
+
+The proxy journeys exercise a real Grammers SOCKS connection from a native child using a file-backed system-proxy discovery fixture, including restart. Browser journeys cover default system selection, manual HTTP/SOCKS settings before login, persisted choices and credential omission from JSON. Windows production discovery reads the current user's Internet proxy settings, with environment proxy fallback; PAC/WPAD requires a manual endpoint. Live Telegram and OS-specific proxy deployment remain installed-app acceptance.
+
+Tag journeys drive account-scoped native caption edits, persistence, restart, external-caption refresh, retry and foreign-account refusal through a controlled Telegram message store. Browser journeys exercise common tags, bulk edits, protected-file defaults and classification. They do not establish live Telegram edit permissions, flood waits or multi-client edit conflicts. Tags deliberately published on protected messages are public metadata.
+
+Media split journeys run real FFmpeg and independent FFprobe checks through the native child. A sparse MP4 container above the actual two-billion-byte threshold covers large-container handling; a synthetic audio source uses a reduced segment ceiling. Every produced segment contains playable streams, source bytes are preserved, and cancellation is checked. These fixtures do not establish long recordings, every codec, or live Telegram segment publication. Ordinary desktop media uses lossless remuxing, segments below 1.9 billion bytes and per-segment durable receipts; encrypted files, Folder Sync and already-started TDMP1 uploads keep their existing recovery format. Publication with an uncertain reply requires reviewing channel messages before starting another upload.
+
+Manual upload-split temporary cleanup has separate native child-process journeys through the production staging service, real read-only task/receipt databases and filesystem deletion. They check exact released bytes, repeat cleanup, live file leases, paused/waiting tasks, preserved recovery records after restart, missing sources, account isolation, legacy task-key identification, junction/symlink refusal, other tasks using generated files as sources, and Windows file-in-use failures followed by retry. A real FFmpeg journey verifies that the ownership marker survives splitting, cleanup preserves an uncertain publication, and a cold restart confirms the existing remote messages before removing staging. A separate journey reads a persisted inactive profile queue without changing its records or mounting that account. Browser journeys exercise the production Settings page in English and Chinese, review/cancel, measured results, partial failure and account/session fencing with a controlled native boundary. The new cleaner preserves all media publication receipts and unknown legacy ownership; these checks do not establish live Telegram, a real profile sign-in/switch or installed-app acceptance.
+
+Windows login verification also crosses the real Tauri async spawn boundary on a 512 KiB fixture thread, then checks that local settings remain usable. Its disconnected Telegram boundary does not establish successful live sign-in. Windows application binaries reserve 8 MiB of virtual stack for the UI dispatcher, matching the existing native driver; the installer verification checks the linked PE header. Login/file-list futures and startup tasks are boxed before entering the runtime wrappers. Packaged startup smoke and a maintainer's signed-in acceptance remain separate checks.
+
+Historical settings-backup recovery uses an independently encrypted v1 message in a file-backed Saved Messages fixture, the production download command and KDF, persisted plugin-store settings and a restarted child. It checks the retired boolean, preserved device preferences, wrong-passphrase refusal and unknown-field refusal without replacing the stored settings on failure. Real Telegram backup retrieval is not established by this fixture.
+
 `check-app-security.cjs` also fails when the REST routes and the published OpenAPI contract disagree, or when an updater endpoint is not HTTPS. `check-android-publication.cjs` inspects tracked files and every outgoing commit; run it before any push.
+
+`check-ipc-contract.cjs` parses the file, transfer and account sources listed in `dependency-policy/ipc-contract.json` with the existing TypeScript compiler and compares literal and finite dynamic invocations with every supported Rust platform registration. Compatibility commands and their required targets are explicit; missing compatibility registrations and stale scoped command inventories fail. The host runner and browser, desktop and release CI retain this check and its command-line regression suite. Its scope is the listed domains. Types, native E2E and platform/device acceptance still establish payload and runtime behavior.
 
 ### Workspace paging and archive boundaries
 
@@ -102,9 +169,8 @@ The native driver has no Telegram connection and no Tauri window. These limits a
 
 Include these in installed-app acceptance and report them as unrun when they were not exercised.
 
-Browser fixtures do not prove the Tauri IPC bridge, OS credential stores, native codecs, real Telegram network behavior, or installed-app updates. Native loopback/process tests do not replace GUI or OS integration checks. Their encrypted-file fixtures verify vault/envelope persistence and recovery; they do not verify Telegram encrypted-download staging or publication. Worker tests with a simulated PayPal transport do not prove the live provider integration.
 
-Before a supported release, perform the relevant installed-app and device acceptance: sign in/out, switch accounts, upload/download/stream, restart/update without losing settings or activation, verify encrypted-file recovery, and exercise Android device flows. Keep the PayPal sandbox purchase/recovery/refund acceptance required by [the supporter contract](SUPPORTER_LICENSE_INVARIANTS.md) before payment-path or schema changes reach production. Never use production purchases, personal sessions, production D1, or real keychain entries as automated test fixtures.
+Before a supported release, perform the relevant installed-app and device acceptance: sign in/out, switch accounts, upload/download/stream, restart/update without losing settings, verify encrypted-file recovery, and exercise Android device flows. Never use personal sessions or real keychain entries as automated test fixtures.
 
 Device and emulator verification requires the maintainer’s private checkout and its local Android scripts. Never publish the Android source or test projects. With the SDK/NDK configured and the required system images installed, create the universal debug JNI inputs and run a private emulator from `app/`:
 
@@ -166,11 +232,10 @@ The production-catalog browser journey builds real Vite assets and serves them o
 
 The release-tool suite also runs the locale-validation CLI against temporary catalogs, proving missing required plurals, changed extra-form interpolation and copied-English extra forms are rejected. The bundle CLI counts the shared dictionary, rejects unpacked production resources, missing tables and changed packed values, and retains all route/chunk/locale ceilings. Source catalogs remain ordinary JSON; the distributed arrays are a lossless representation. Every added translation/plural range requiring native review is listed in `Docs/LOCALIZATION_REVIEW.md`.
 
-Mobile supporter browser journeys in Spanish, Arabic and Japanese cover the translated promise, narrow layout, terms-gated recovery input, a restored entitlement and its localized toast. They verify one recovery command and zero new checkout commands for an existing purchaser. The boundary uses controlled native responses; real Android Keystore, devices and purchases remain unrun.
 
 All 24 catalogs, including English, are now local data assets. The bootstrap awaits complete resources before React mounts, using a small canonical-derived set of translated loading/error/retry labels if resources fail. The attempt has an eight-second deadline; timed-out responses cannot mount the application later. Reload clears dictionary/catalog requests. Saved-language lookup waits at most 700 ms before using the system language; normal Settings loading can apply the persisted preference later. This lookup does not write preferences or credentials.
 
-The production journey delays English and dictionary responses, rejects missing and malformed versions of either, waits through an actual timeout, checks that a late response cannot mount the app, and reloads to recover. It also retains supporter loading suppression and checks every canonical value in every language. Standalone development entrypoints explicitly await English before mounting. An earlier foundation full run passed 90 browser journeys and failed 12 standalone journeys because those entrypoints skipped resource readiness; the fixtures were corrected without changing assertions, clocks, axe rules or snapshots. Real installed Tauri/WebView asset loading remains unrun. Startup English and dictionary data bytes must be reported alongside JavaScript reductions.
+The production journey delays English and dictionary responses, rejects missing and malformed versions of either, waits through an actual timeout, checks that a late response cannot mount the app, and reloads to recover. It checks every canonical value in every language. Standalone development entrypoints explicitly await English before mounting. An earlier foundation full run passed 90 browser journeys and failed 12 standalone journeys because those entrypoints skipped resource readiness; the fixtures were corrected without changing assertions, clocks, axe rules or snapshots. Real installed Tauri/WebView asset loading remains unrun. Startup English and dictionary data bytes must be reported alongside JavaScript reductions.
 
 Localization runtime journeys hold the real entry point at its simulated native startup-health boundary and verify the saved-language progress label, detail and percent. Production update/recovery components are also exercised through Spanish download/verification/install phases and release notes, then an Arabic language change while the error boundary is showing, technical details and reload. The existing update-install retry/package-manager journeys remain required. The browser controls native state and render failures; OS presentation and installed update acceptance remain unrun.
 
@@ -199,7 +264,7 @@ TDENC2 known-answer native journeys use immutable public vectors from the v3.9.8
 
 Run `node --test scripts/e2e/public-downloads.e2e.cjs` for the release and Pages process journeys against loopback GitHub fixtures. The actual Pages build runs `node scripts/build-product-site.cjs` in a clean directory, verifies the authoritative release and all ten platform entries against GitHub asset names, sizes and SHA-256 digests, and writes a new `_site/`. This checks the manifest and signature sidecars. Only the updater verifies downloaded payload signatures. Pages deployment requires explicit dispatch on main, including the dispatch after a stable release.
 
-Release input preflight: `node scripts/release-preflight.cjs --service-url "$SUPPORTER_SERVICE_URL" --public-key "$SUPPORTER_PUBLIC_KEY"`. Release readiness requires a finalized changelog and the strict default without `--allow-unreleased`. The GitHub checks verify seven published desktop installer assets and the independently tagged Android APK, even when the candidate version differs. `--skip-network` explicitly returns exit 2 / SKIPPED and cannot pass release readiness. Health verification makes one read-only GET; local HTTP stand-ins are allowed only on loopback. Artifact provenance can be checked with `--verify-attestation FILE --attestation-repo OWNER/REPO`. The authorized read-only production health result is recorded separately in the release-readiness report; published artifact attestation remains unrun until artifacts exist.
+Release input preflight: `node scripts/release-preflight.cjs`. Release readiness requires a finalized changelog and the strict default without `--allow-unreleased`. The GitHub checks verify seven published desktop installer assets and the independently tagged Android APK, even when the candidate version differs. `--skip-network` explicitly returns exit 2 / SKIPPED and cannot pass release readiness. Artifact provenance can be checked with `--verify-attestation FILE --attestation-repo OWNER/REPO`. Published artifact attestation remains unrun until artifacts exist.
 
 Storage insights reuse the generation-backed search inventory and report `complete: false` for bounded/offline inventory. The native journey scans 1,200 files across two fixture folders, retains the 1,000-result display limit, and proves subsequent views need no additional source requests. Insights now exclude locally hidden files consistently with workspace search. Proxy transport journeys accept a valid RPC rejection but refuse malformed/disconnected controlled HTTP; the real MTProto/proxy handshake remains UNRUN. Desktop external-file journeys register published downloads, restart, and refuse arbitrary/modified/symlink-substituted paths using an opening sink; installed OS external opening remains UNRUN. Six new hook IDs use UUIDs; persisted legacy transfer IDs remain opaque strings in the durable engine.
 
@@ -238,7 +303,7 @@ The controlled HEIC converter is a synchronous, std-only `native-e2e-heic-helper
 
 ## Part 4 localization follow-up
 
-Four new browser journeys cover Spanish QR credential explanations and linked portal dispatch without premature credential writes; onboarding, Help and physical shortcut bindings; encryption/settings-sync warnings with passphrase and dialog state preserved through Arabic/French switches; and translated theme/advanced arrays with unchanged stored IDs, palettes and owner-entered names. Native commands, Telegram and payments are controlled boundaries. The Sync journey verifies the original passphrase and exclusion of activation/proxy/crash-reporting state from the upload command.
+Four browser journeys cover Spanish QR credential explanations and linked portal dispatch without premature credential writes; onboarding, Help and physical shortcut bindings; encryption/settings-sync warnings with passphrase and dialog state preserved through Arabic/French switches; and translated theme/advanced arrays with unchanged stored IDs, palettes and owner-entered names. Native commands and Telegram are controlled boundaries. The Sync journey verifies the original passphrase, preserved video-caption preference and omission of the proxy password from the upload command.
 
 Two further mobile journeys cover the localized recovery example with zero new checkout commands for an existing buyer, and eight actions on an open touch menu across a language switch while retaining the file ID. These tests and the three required mobile changes remain uncommitted under the owner's hook. The unchanged pre-change mobile source failed both new journeys before prepared translations were restored; failures are not counted as passes.
 

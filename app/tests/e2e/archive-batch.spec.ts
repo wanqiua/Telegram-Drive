@@ -22,7 +22,7 @@ test('Extract All shares a download, continues after a damaged entry, and releas
   await desktopFixture(page, { files: [{ name: 'Research.zip', file_ext: 'zip', mime_type: 'application/zip', type: 'archive' }] });
   await page.goto('/');
   await page.getByText('Research.zip', { exact: true }).dblclick();
-  const viewer = page.getByRole('dialog', { name: 'Archive contents: Research.zip' });
+  const viewer = page.getByRole('dialog', { name: 'Extract Research.zip' });
   const extract = viewer.getByRole('button', { name: /Extract All \(3\)/i });
   await page.evaluate(() => { (window as any).__desktopTest.archiveFailIndex = 1; });
   await extract.click();

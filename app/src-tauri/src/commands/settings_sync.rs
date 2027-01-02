@@ -23,7 +23,6 @@ const ARGON2_ITERATIONS: u32 = 3;
 const ARGON2_PARALLELISM: u32 = 1;
 
 const BOOLEAN_KEYS: &[&str] = &[
-    "autoUpdate",
     "zipFolders",
     "strictUploadOrder",
     "videoFilenameCaption",
@@ -290,6 +289,15 @@ fn decrypt_settings(message: &str, passphrase: &str) -> Result<SettingsSyncDownl
     if payload.schema_version != 1 {
         return Err("Decrypted settings schema is unsupported".to_string());
     }
+    // v1 backups written before updates were retired contain this boolean.
+    // Consume only this known legacy field; other unknown fields remain errors.
+    if let Some(values) = payload.settings.as_object_mut() {
+        if let Some(legacy) = values.remove("autoUpdate") {
+            if !legacy.is_boolean() {
+                return Err("Invalid value for synced setting autoUpdate".into());
+            }
+        }
+    }
     if let Some(caption) = payload.video_filename_caption {
         let values = payload
             .settings
@@ -454,16 +462,38 @@ pub async fn cmd_download_settings_sync(
 ) -> Result<SettingsSyncDownload, String> {
     #[cfg(desktop)]
     let _profile = crate::commands::auth::try_profile_action()?;
-    let (client, peer) = client_and_peer(&app_handle, state.inner()).await?;
-    let (_, message) = settings_messages(&client, &peer)
-        .await?
-        .into_iter()
-        .next()
-        .ok_or_else(|| "No encrypted settings backup was found in Saved Messages".to_string())?;
+    let message = latest_backup_message(&app_handle, state.inner()).await?;
     tokio::task::spawn_blocking(move || {
         let passphrase = Zeroizing::new(passphrase);
         decrypt_settings(&message, &passphrase)
     })
     .await
     .map_err(|error| format!("Settings decryption task failed: {error}"))?
+}
+
+#[cfg(feature = "native-e2e")]
+pub(crate) struct NativeSettingsBackup {
+    pub root: std::path::PathBuf,
+    pub message: std::sync::Mutex<std::path::PathBuf>,
+}
+
+async fn latest_backup_message(
+    app: &tauri::AppHandle,
+    state: &TelegramState,
+) -> Result<String, String> {
+    #[cfg(feature = "native-e2e")]
+    if let Some(source) = app.try_state::<NativeSettingsBackup>() {
+        let account = crate::workspace::AccountGuard::open(&source.root, None)?;
+        let path = source.message.lock().map_err(|e| e.to_string())?.clone();
+        let message = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        account.validate()?;
+        return Ok(message);
+    }
+    let (client, peer) = client_and_peer(app, state).await?;
+    settings_messages(&client, &peer)
+        .await?
+        .into_iter()
+        .next()
+        .map(|(_, message)| message)
+        .ok_or_else(|| "No encrypted settings backup was found in Saved Messages".to_string())
 }

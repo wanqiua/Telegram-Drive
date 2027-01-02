@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type { TelegramFile } from '../types';
 import { DEFAULT_SEARCH_FILTERS, type FileSearchFilters } from './fileSearch';
 import { normalizeListedFile } from './fileListRefresh';
+import { normalizeTags } from './fileTags';
 
 export interface WorkspaceFile extends TelegramFile {
     key: string;
@@ -72,7 +73,14 @@ export async function readWorkspace(ownerId: string): Promise<WorkspaceSnapshot>
 }
 export function mutateWorkspace(ownerId: string, mutation: WorkspaceMutation): Promise<WorkspaceSnapshot> {
     const operation = (mutations.get(ownerId) ?? Promise.resolve()).catch(() => undefined)
-        .then(async () => collectPages(ownerId, await invoke<WorkspacePage>('cmd_workspace_mutate', { ownerId, mutation })));
+        .then(async () => {
+            if (mutation.type === 'tag') {
+                const tags = normalizeTags(mutation.tag);
+                await invoke('cmd_edit_file_tags', { ownerId, edits: mutation.keys.map(key => ({ key, add: mutation.add ? tags : [], remove: mutation.add ? [] : tags, sync: false, allowProtected: false })) });
+                return freshWorkspace(ownerId);
+            }
+            return collectPages(ownerId, await invoke<WorkspacePage>('cmd_workspace_mutate', { ownerId, mutation }));
+        });
     mutations.set(ownerId, operation);
     void operation.finally(() => { if (mutations.get(ownerId) === operation) mutations.delete(ownerId); }).catch(() => undefined);
     return operation;

@@ -6,6 +6,8 @@ fn main() {
     build_native_catalogs();
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
         println!("cargo:rustc-link-lib=c++_shared");
+        // NDK r27 defaults to 4 KiB ELF segments even when the APK is 16 KiB aligned.
+        println!("cargo:rustc-link-arg-cdylib=-Wl,-z,max-page-size=16384");
     }
     // Tauri's IPC dispatcher constructs Telegram futures on the UI thread.
     // Its default Windows stack is too small for the protocol's large types;

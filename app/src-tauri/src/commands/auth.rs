@@ -140,6 +140,13 @@ pub async fn ensure_client_initialized(
     if let Some(client) = client_guard.as_ref() {
         return Ok(client.clone());
     }
+    let network = app_handle
+        .state::<Arc<crate::vpn_optimizer::NetworkConfig>>()
+        .inner()
+        .clone();
+    tokio::task::spawn_blocking(move || network.ensure_http_bridge())
+        .await
+        .map_err(|e| e.to_string())??;
 
     // A client object is available before authentication. Keep sync waiting
     // until a response from this exact connection verifies its account.
@@ -263,7 +270,7 @@ pub async fn ensure_client_initialized(
     #[cfg(desktop)]
     let run = state.scheduled_receipts.connect().drive(run, pool.updates);
     let sync_readiness = state.sync_readiness.clone();
-    tauri::async_runtime::spawn(async move {
+    crate::async_task::spawn(|| async move {
         tokio::select! {
             // Normal runner operation
             _ = run => {
@@ -289,21 +296,24 @@ pub async fn cmd_connect(
     state: State<'_, TelegramState>,
     api_id: i32,
 ) -> Result<bool, String> {
-    #[cfg(desktop)]
-    let _action = profile_action().await?;
-    #[cfg(desktop)]
-    let api_id = profile_switch::connection_api_id(&app_handle, api_id)?;
-    let root = app_handle
-        .path()
-        .app_data_dir()
-        .map_err(|e| e.to_string())?;
-    if crate::profiles::draft(&root).is_none() {
-        crate::workspace::resume();
-    }
-    // Store API ID for auto-reconnect
-    *state.api_id.lock().await = Some(api_id);
-    ensure_client_initialized(&app_handle, &state, api_id).await?;
-    Ok(true)
+    crate::async_task::boxed(|| async move {
+        #[cfg(desktop)]
+        let _action = profile_action().await?;
+        #[cfg(desktop)]
+        let api_id = profile_switch::connection_api_id(&app_handle, api_id)?;
+        let root = app_handle
+            .path()
+            .app_data_dir()
+            .map_err(|e| e.to_string())?;
+        if crate::profiles::draft(&root).is_none() {
+            crate::workspace::resume();
+        }
+        // Store API ID for auto-reconnect
+        *state.api_id.lock().await = Some(api_id);
+        ensure_client_initialized(&app_handle, &state, api_id).await?;
+        Ok(true)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -311,65 +321,68 @@ pub async fn cmd_check_connection(
     app_handle: tauri::AppHandle,
     state: State<'_, TelegramState>,
 ) -> Result<bool, String> {
-    #[cfg(desktop)]
-    let _action = profile_action().await?;
-    // A health check is never an authorization to promote a pending login.
-    let root = app_handle
-        .path()
-        .app_data_dir()
-        .map_err(|e| e.to_string())?;
-    if crate::profiles::draft(&root).is_some() {
-        return Ok(false);
-    }
-    // 1. Check if client exists and is responsive
-    let (client_msg_opt, checked_generation) = {
-        let guard = state.client.lock().await;
-        (guard.as_ref().cloned(), state.sync_readiness.generation())
-    };
-
-    if let Some(client) = client_msg_opt {
-        // Ping (e.g., get_me)
-        if let Ok(Ok(user)) = timeout(Duration::from_secs(15), client.get_me()).await {
-            publish_connection_ready(&app_handle, &state, checked_generation, &user).await?;
-            return Ok(true);
+    crate::async_task::boxed(|| async move {
+        #[cfg(desktop)]
+        let _action = profile_action().await?;
+        // A health check is never an authorization to promote a pending login.
+        let root = app_handle
+            .path()
+            .app_data_dir()
+            .map_err(|e| e.to_string())?;
+        if crate::profiles::draft(&root).is_some() {
+            return Ok(false);
         }
-        state.sync_readiness.mark_waiting(checked_generation);
-        log::warn!("Connection check failed (get_me). Attempting reconnect...");
-    } else {
-        log::warn!("Connection check: No client found. Checking for saved API ID...");
-    }
+        // 1. Check if client exists and is responsive
+        let (client_msg_opt, checked_generation) = {
+            let guard = state.client.lock().await;
+            (guard.as_ref().cloned(), state.sync_readiness.generation())
+        };
 
-    // 2. Reconnect Logic
-    let api_id_opt = *state.api_id.lock().await;
-    if let Some(api_id) = api_id_opt {
-        // Do not let an older failed check discard a replacement connection.
-        {
-            let mut clients = state.client.lock().await;
-            if state.sync_readiness.generation() == checked_generation {
-                state.sync_readiness.invalidate();
-                *clients = None;
-            } else if clients.is_none() {
-                return Ok(false);
+        if let Some(client) = client_msg_opt {
+            // Ping (e.g., get_me)
+            if let Ok(Ok(user)) = timeout(Duration::from_secs(15), client.get_me()).await {
+                publish_connection_ready(&app_handle, &state, checked_generation, &user).await?;
+                return Ok(true);
             }
+            state.sync_readiness.mark_waiting(checked_generation);
+            log::warn!("Connection check failed (get_me). Attempting reconnect...");
+        } else {
+            log::warn!("Connection check: No client found. Checking for saved API ID...");
         }
 
-        match ensure_client_initialized(&app_handle, &state, api_id).await {
-            Ok(_) => {
-                let (client, generation) = current_connection(&state).await?;
-                // Double check
-                if let Ok(Ok(user)) = timeout(Duration::from_secs(15), client.get_me()).await {
-                    publish_connection_ready(&app_handle, &state, generation, &user).await?;
-                    log::info!("Auto-reconnect successful.");
-                    return Ok(true);
-                } else {
-                    return Err("Reconnect succeeded but ping failed.".to_string());
+        // 2. Reconnect Logic
+        let api_id_opt = *state.api_id.lock().await;
+        if let Some(api_id) = api_id_opt {
+            // Do not let an older failed check discard a replacement connection.
+            {
+                let mut clients = state.client.lock().await;
+                if state.sync_readiness.generation() == checked_generation {
+                    state.sync_readiness.invalidate();
+                    *clients = None;
+                } else if clients.is_none() {
+                    return Ok(false);
                 }
             }
-            Err(e) => return Err(format!("Auto-reconnect failed: {}", e)),
-        }
-    }
 
-    Ok(false) // Not connected and no credentials to reconnect
+            match ensure_client_initialized(&app_handle, &state, api_id).await {
+                Ok(_) => {
+                    let (client, generation) = current_connection(&state).await?;
+                    // Double check
+                    if let Ok(Ok(user)) = timeout(Duration::from_secs(15), client.get_me()).await {
+                        publish_connection_ready(&app_handle, &state, generation, &user).await?;
+                        log::info!("Auto-reconnect successful.");
+                        return Ok(true);
+                    } else {
+                        return Err("Reconnect succeeded but ping failed.".to_string());
+                    }
+                }
+                Err(e) => return Err(format!("Auto-reconnect failed: {}", e)),
+            }
+        }
+
+        Ok(false) // Not connected and no credentials to reconnect
+    })
+    .await
 }
 
 #[tauri::command]
@@ -421,6 +434,17 @@ pub async fn cmd_reconnect_with_network_settings(
             Err(format!("Reconnected but ping failed: {}", e))
         }
     }
+}
+
+#[tauri::command]
+pub async fn cmd_reset_proxy_connection(state: State<'_, TelegramState>) -> Result<(), String> {
+    #[cfg(desktop)]
+    let _action = profile_action().await?;
+    state.sync_readiness.invalidate();
+    replace_auth_attempt(&state).await;
+    *state.client.lock().await = None;
+    stop_runner(&state).await;
+    Ok(())
 }
 
 /// How long sign-out waits for Telegram to revoke the authorization before the
@@ -1005,53 +1029,56 @@ pub async fn cmd_auth_request_code(
     api_hash: String,
     state: State<'_, TelegramState>,
 ) -> Result<AuthCodeRequestResult, String> {
-    #[cfg(desktop)]
-    let _action = profile_action().await?;
-    #[cfg(desktop)]
-    profile_switch::prepare_login(&app_handle).await?;
-    if api_hash.trim().is_empty() {
-        return Err("API Hash cannot be empty.".to_string());
-    }
-
-    let phone = normalize_phone_number(&phone)?;
-    let (attempt_id, _) = replace_auth_attempt(&state).await;
-
-    // Store API ID
-    *state.api_id.lock().await = Some(api_id);
-
-    ensure_client_initialized(&app_handle, &state, api_id).await?;
-    let (client_handle, captured) = authentication_client(&state).await?;
-
-    log::info!("Requesting login code for {}", redact_phone_number(&phone));
-
-    let request = tl::functions::auth::SendCode {
-        phone_number: phone.clone(),
-        api_id,
-        api_hash,
-        settings: tl::types::CodeSettings {
-            allow_flashcall: false,
-            current_number: false,
-            allow_app_hash: false,
-            allow_missed_call: true,
-            allow_firebase: false,
-            unknown_number: false,
-            logout_tokens: None,
-            token: None,
-            app_sandbox: None,
+    crate::async_task::boxed(|| async move {
+        #[cfg(desktop)]
+        let _action = profile_action().await?;
+        #[cfg(desktop)]
+        profile_switch::prepare_login(&app_handle).await?;
+        if api_hash.trim().is_empty() {
+            return Err("API Hash cannot be empty.".to_string());
         }
-        .into(),
-    };
 
-    let sent_code = invoke_send_code(&client_handle, &state, &request).await?;
-    store_sent_code(
-        &app_handle,
-        &client_handle,
-        &state,
-        attempt_id,
-        phone,
-        sent_code,
-        &captured,
-    )
+        let phone = normalize_phone_number(&phone)?;
+        let (attempt_id, _) = replace_auth_attempt(&state).await;
+
+        // Store API ID
+        *state.api_id.lock().await = Some(api_id);
+
+        ensure_client_initialized(&app_handle, &state, api_id).await?;
+        let (client_handle, captured) = authentication_client(&state).await?;
+
+        log::info!("Requesting login code for {}", redact_phone_number(&phone));
+
+        let request = tl::functions::auth::SendCode {
+            phone_number: phone.clone(),
+            api_id,
+            api_hash,
+            settings: tl::types::CodeSettings {
+                allow_flashcall: false,
+                current_number: false,
+                allow_app_hash: false,
+                allow_missed_call: true,
+                allow_firebase: false,
+                unknown_number: false,
+                logout_tokens: None,
+                token: None,
+                app_sandbox: None,
+            }
+            .into(),
+        };
+
+        let sent_code = invoke_send_code(&client_handle, &state, &request).await?;
+        store_sent_code(
+            &app_handle,
+            &client_handle,
+            &state,
+            attempt_id,
+            phone,
+            sent_code,
+            &captured,
+        )
+        .await
+    })
     .await
 }
 
@@ -1060,70 +1087,74 @@ pub async fn cmd_auth_resend_code(
     app_handle: tauri::AppHandle,
     state: State<'_, TelegramState>,
 ) -> Result<AuthCodeRequestResult, String> {
-    #[cfg(desktop)]
-    let _action = profile_action().await?;
-    let (client, captured) = authentication_client(&state).await?;
-    let login = {
-        let mut guard = state.phone_login.lock().await;
-        let login = guard
-            .as_mut()
-            .ok_or("No active phone login. Start again with your phone number.")?;
+    crate::async_task::boxed(|| async move {
+        #[cfg(desktop)]
+        let _action = profile_action().await?;
+        let (client, captured) = authentication_client(&state).await?;
+        let login = {
+            let mut guard = state.phone_login.lock().await;
+            let login = guard
+                .as_mut()
+                .ok_or("No active phone login. Start again with your phone number.")?;
 
-        if login.request_in_flight {
-            return Err("A login request is already in progress.".to_string());
-        }
-
-        let now = Instant::now();
-        if now < login.resend_available_at {
-            let remaining = login
-                .resend_available_at
-                .duration_since(now)
-                .as_secs()
-                .max(1);
-            return Err(format!("The code can be resent in {} seconds.", remaining));
-        }
-
-        login.request_in_flight = true;
-        login.clone()
-    };
-
-    let request = tl::functions::auth::ResendCode {
-        phone_number: login.phone.clone(),
-        phone_code_hash: login.phone_code_hash,
-        reason: None,
-    };
-
-    let sent_code = match timeout(Duration::from_secs(30), client.invoke(&request)).await {
-        Ok(Ok(sent_code)) => sent_code,
-        Ok(Err(error)) => {
-            if let Some(active) = state.phone_login.lock().await.as_mut() {
-                if active.attempt_id == login.attempt_id {
-                    active.request_in_flight = false;
-                }
+            if login.request_in_flight {
+                return Err("A login request is already in progress.".to_string());
             }
-            return Err(map_auth_error(error));
-        }
-        Err(_) => {
-            if let Some(active) = state.phone_login.lock().await.as_mut() {
-                if active.attempt_id == login.attempt_id {
-                    active.request_in_flight = false;
-                }
-            }
-            return Err(
-                "Telegram did not respond while resending the code. Please try again.".to_string(),
-            );
-        }
-    };
 
-    store_sent_code(
-        &app_handle,
-        &client,
-        &state,
-        login.attempt_id,
-        login.phone,
-        sent_code,
-        &captured,
-    )
+            let now = Instant::now();
+            if now < login.resend_available_at {
+                let remaining = login
+                    .resend_available_at
+                    .duration_since(now)
+                    .as_secs()
+                    .max(1);
+                return Err(format!("The code can be resent in {} seconds.", remaining));
+            }
+
+            login.request_in_flight = true;
+            login.clone()
+        };
+
+        let request = tl::functions::auth::ResendCode {
+            phone_number: login.phone.clone(),
+            phone_code_hash: login.phone_code_hash,
+            reason: None,
+        };
+
+        let sent_code = match timeout(Duration::from_secs(30), client.invoke(&request)).await {
+            Ok(Ok(sent_code)) => sent_code,
+            Ok(Err(error)) => {
+                if let Some(active) = state.phone_login.lock().await.as_mut() {
+                    if active.attempt_id == login.attempt_id {
+                        active.request_in_flight = false;
+                    }
+                }
+                return Err(map_auth_error(error));
+            }
+            Err(_) => {
+                if let Some(active) = state.phone_login.lock().await.as_mut() {
+                    if active.attempt_id == login.attempt_id {
+                        active.request_in_flight = false;
+                    }
+                }
+                return Err(
+                    "Telegram did not respond while resending the code. Please try again."
+                        .to_string(),
+                );
+            }
+        };
+
+        store_sent_code(
+            &app_handle,
+            &client,
+            &state,
+            login.attempt_id,
+            login.phone,
+            sent_code,
+            &captured,
+        )
+        .await
+    })
     .await
 }
 
@@ -1166,6 +1197,7 @@ pub async fn cmd_auth_sign_in(
     code: String,
     state: State<'_, TelegramState>,
 ) -> Result<AuthResult, String> {
+    crate::async_task::boxed(|| async move {
     #[cfg(desktop)]
     let _action = profile_action().await?;
     log::info!("Signing in with code...");
@@ -1231,6 +1263,8 @@ pub async fn cmd_auth_sign_in(
         }
         Ok(Err(error)) => Err(map_auth_error(error)),
     }
+
+    }).await
 }
 
 impl CapturedAuthentication {
@@ -1288,28 +1322,31 @@ pub async fn cmd_auth_check_password(
     password: String,
     state: State<'_, TelegramState>,
 ) -> Result<AuthResult, String> {
-    #[cfg(desktop)]
-    let _action = profile_action().await?;
-    submit_two_step_password(
-        Some(&app_handle),
-        &state,
-        async |client, token| {
-            timeout(
-                Duration::from_secs(30),
-                client.check_password(token, password.as_str()),
-            )
-            .await
-            .unwrap_or_else(|_| {
-                Err(SignInError::Other(InvocationError::Io(
-                    std::io::Error::new(
-                        std::io::ErrorKind::TimedOut,
-                        "Telegram verification timed out",
-                    ),
-                )))
-            })
-        },
-        request_password_challenge,
-    )
+    crate::async_task::boxed(|| async move {
+        #[cfg(desktop)]
+        let _action = profile_action().await?;
+        submit_two_step_password(
+            Some(&app_handle),
+            &state,
+            async |client, token| {
+                timeout(
+                    Duration::from_secs(30),
+                    client.check_password(token, password.as_str()),
+                )
+                .await
+                .unwrap_or_else(|_| {
+                    Err(SignInError::Other(InvocationError::Io(
+                        std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            "Telegram verification timed out",
+                        ),
+                    )))
+                })
+            },
+            request_password_challenge,
+        )
+        .await
+    })
     .await
 }
 
@@ -1570,24 +1607,27 @@ pub async fn cmd_auth_qr_login(
     api_hash: String,
     state: State<'_, TelegramState>,
 ) -> Result<QrPollResult, String> {
-    #[cfg(desktop)]
-    let _action = profile_action().await?;
-    #[cfg(desktop)]
-    profile_switch::prepare_login(&app_handle).await?;
-    if api_hash.trim().is_empty() {
-        return Err("API Hash cannot be empty.".to_string());
-    }
-    let (attempt, previous) = replace_auth_attempt(&state).await;
-    *state.api_id.lock().await = Some(api_id);
-    let client = ensure_client_initialized(&app_handle, &state, api_id).await?;
-    if let Some(login) = previous {
-        let cancel = tl::functions::auth::CancelCode {
-            phone_number: login.phone,
-            phone_code_hash: login.phone_code_hash,
-        };
-        let _ = timeout(Duration::from_secs(10), client.invoke(&cancel)).await;
-    }
-    qr_exchange(&app_handle, &state, api_id, api_hash, attempt, true).await
+    crate::async_task::boxed(|| async move {
+        #[cfg(desktop)]
+        let _action = profile_action().await?;
+        #[cfg(desktop)]
+        profile_switch::prepare_login(&app_handle).await?;
+        if api_hash.trim().is_empty() {
+            return Err("API Hash cannot be empty.".to_string());
+        }
+        let (attempt, previous) = replace_auth_attempt(&state).await;
+        *state.api_id.lock().await = Some(api_id);
+        let client = ensure_client_initialized(&app_handle, &state, api_id).await?;
+        if let Some(login) = previous {
+            let cancel = tl::functions::auth::CancelCode {
+                phone_number: login.phone,
+                phone_code_hash: login.phone_code_hash,
+            };
+            let _ = timeout(Duration::from_secs(10), client.invoke(&cancel)).await;
+        }
+        qr_exchange(&app_handle, &state, api_id, api_hash, attempt, true).await
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1598,7 +1638,10 @@ pub async fn cmd_auth_qr_poll(
     attempt: u64,
     state: State<'_, TelegramState>,
 ) -> Result<QrPollResult, String> {
-    #[cfg(desktop)]
-    let _action = profile_action().await?;
-    qr_exchange(&app_handle, &state, api_id, api_hash, attempt, false).await
+    crate::async_task::boxed(|| async move {
+        #[cfg(desktop)]
+        let _action = profile_action().await?;
+        qr_exchange(&app_handle, &state, api_id, api_hash, attempt, false).await
+    })
+    .await
 }

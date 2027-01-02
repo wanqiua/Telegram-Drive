@@ -1,5 +1,5 @@
 use crate::vpn_optimizer::NetworkConfig;
-use std::net::TcpStream;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 use tauri::State;
 
@@ -145,13 +145,12 @@ pub struct ProxyStatus {
 pub async fn cmd_get_proxy_status(
     net_config: State<'_, std::sync::Arc<NetworkConfig>>,
 ) -> Result<ProxyStatus, String> {
-    let proxy = net_config.proxy.read().map_err(|e| e.to_string())?.clone();
-    if !proxy.enabled || proxy.host.is_empty() {
+    let Some(proxy) = net_config.active_proxy().filter(|p| !p.host.is_empty()) else {
         return Ok(ProxyStatus {
             reachable: false,
             latency_ms: -1,
         });
-    }
+    };
 
     let addr_str = format!("{}:{}", proxy.host, proxy.port);
     tokio::task::spawn_blocking(move || {
@@ -223,12 +222,16 @@ pub async fn cmd_test_proxy_traffic(
         proxy_port
     );
 
-    // Create a temporary session in a temp directory
+    test_proxy_url(proxy_url).await
+}
+
+pub(crate) async fn test_proxy_url(proxy_url: String) -> Result<bool, String> {
+    // Use distinct sessions for concurrent tests of saved routes.
     let temp_dir = crate::temp_artifacts::staging_root()
         .map_err(|error| format!("Could not prepare private staging storage: {error}"))?
         .join("telegram_drive_proxy_test");
     let _ = std::fs::create_dir_all(&temp_dir);
-    let session_path = temp_dir.join("test.session");
+    let session_path = temp_dir.join(format!("{}.session", uuid::Uuid::new_v4()));
     let session_path_str = session_path.to_string_lossy().to_string();
 
     // Remove any previous test session
@@ -322,11 +325,10 @@ pub async fn cmd_is_network_available(
         // If proxy is active, check proxy reachability
         if is_proxy {
             if let Some(addr) = &proxy_addr {
-                if let Ok(sock_addr) = addr.parse() {
-                    return match TcpStream::connect_timeout(&sock_addr, timeout) {
-                        Ok(_) => Ok(true),
-                        Err(_) => Ok(false),
-                    };
+                if let Ok(addresses) = addr.to_socket_addrs() {
+                    return Ok(addresses
+                        .into_iter()
+                        .any(|address| TcpStream::connect_timeout(&address, timeout).is_ok()));
                 }
             }
             return Ok(false);
@@ -367,18 +369,19 @@ pub async fn cmd_check_latency(
             DC_ADDRESSES[0].to_string()
         };
 
-        let addr = match target.parse() {
-            Ok(a) => a,
+        let addresses = match target.to_socket_addrs() {
+            Ok(addresses) => addresses,
             Err(_) => return Ok(-1i64),
         };
 
         let start = std::time::Instant::now();
-        match TcpStream::connect_timeout(&addr, timeout) {
-            Ok(_) => {
-                let ms = start.elapsed().as_millis() as i64;
-                Ok(ms)
-            }
-            Err(_) => Ok(-1i64),
+        if addresses
+            .into_iter()
+            .any(|address| TcpStream::connect_timeout(&address, timeout).is_ok())
+        {
+            Ok(start.elapsed().as_millis() as i64)
+        } else {
+            Ok(-1i64)
         }
     })
     .await

@@ -32,7 +32,7 @@ export default function SharingSettingsTab({ ownerId, globalDomain, setGlobalDom
                 <div className="text-[11px] font-semibold text-telegram-text flex items-center gap-1">🌐 {t('settings.ip_override')}</div>
                 <input
                     type="text"
-                    placeholder="e.g. 100.115.22.45 or my-pc:14201"
+                    placeholder="100.115.22.45 / my-pc:14201"
                     value={globalDomain}
                     onChange={(e) => setGlobalDomain(e.target.value)}
                     className="w-full bg-telegram-surface border border-telegram-border rounded-md px-2.5 py-1.5 text-xs text-telegram-text focus:outline-none focus:border-telegram-primary/50 placeholder:text-telegram-subtext/40"

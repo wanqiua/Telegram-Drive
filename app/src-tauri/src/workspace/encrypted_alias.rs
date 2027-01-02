@@ -13,7 +13,7 @@ use chacha20poly1305::{
 };
 use serde::{Deserialize, Serialize};
 
-pub(super) const KIND: &str = "encrypted-alias-v1";
+pub(crate) const KIND: &str = "encrypted-alias-v1";
 const DOMAIN: &[u8] = b"telegram-drive:local-encrypted-alias:v1";
 #[derive(Serialize, Deserialize)]
 struct Alias {

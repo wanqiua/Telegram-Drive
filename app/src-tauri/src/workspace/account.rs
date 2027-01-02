@@ -563,7 +563,8 @@ impl AccountGuard {
     pub async fn validate_client(&self, client: &grammers_client::Client) -> Result<(), String> {
         self.validate()?;
         #[cfg(feature = "native-e2e")]
-        if let Some(user) = crate::native_e2e::upload_dedup::me()
+        if let Some(user) = crate::native_e2e::split_remote::me()
+            .or_else(crate::native_e2e::upload_dedup::me)
             .or_else(crate::native_e2e::encrypted_moves::me)
             .or_else(crate::native_e2e::multipart::me)
         {

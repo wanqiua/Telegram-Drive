@@ -5,7 +5,7 @@ test.beforeEach(async ({ page }) => {
     await page.goto('/__confirmation_browser');
 });
 
-test('sign-out confirmation closes and resolves, including repeated use and cancellation', async ({ page }) => {
+test('sign-out confirmation closes and resolves, including repeated use and cancellation', { tag: '@dev-fixture' }, async ({ page }) => {
     const errors: string[] = [];
     page.on('pageerror', error => errors.push(error.message));
     const open = page.getByRole('button', { name: 'Log Out' });
@@ -30,7 +30,7 @@ test('sign-out confirmation closes and resolves, including repeated use and canc
     expect(errors).toEqual([]);
 });
 
-test('unavailable haptic feedback cannot strand sign-out confirmation', async ({ page }) => {
+test('unavailable haptic feedback cannot strand sign-out confirmation', { tag: '@dev-fixture' }, async ({ page }) => {
     await page.evaluate(() => Object.defineProperty(navigator, 'vibrate', {
         configurable: true,
         value: () => { throw new DOMException('Device feedback unavailable', 'SecurityError'); },
@@ -41,4 +41,19 @@ test('unavailable haptic feedback cannot strand sign-out confirmation', async ({
     await dialog.getByRole('button', { name: 'Sign Out' }).click();
     await expect(dialog).toHaveCount(0);
     await expect(page.getByTestId('decisions')).toHaveText('[true]');
+});
+
+test('a replaced confirmation resolves null so callers can tell it apart from a user cancellation', { tag: '@dev-fixture' }, async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', error => errors.push(error.message));
+    const dialog = page.getByRole('dialog', { name: 'Sign Out' });
+    // The fixture issues a second request from outside the modal shortly after the first opens.
+    await page.getByRole('button', { name: 'Open and replace' }).click();
+    await expect(dialog).toBeVisible();
+    await expect(page.getByTestId('decisions')).toHaveText('[null]');
+    // The dialog that remains belongs to the newer request; cancelling it is a real false.
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(page.getByTestId('decisions')).toHaveText('[null,false]');
+    expect(errors).toEqual([]);
 });

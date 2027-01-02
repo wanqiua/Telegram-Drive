@@ -36,9 +36,113 @@ fn ready(fixture: &Fixture) -> Backend {
     fixture.write(".integration-home", b"");
     let mut app = Backend::start(&fixture.0);
     app.ok(json!({"command":"seed_account","owner":101}));
+    #[cfg(unix)]
     app.ok(json!({"command":"integration_prepare"}));
     app.ok(action("boot"));
     app
+}
+
+#[test]
+fn imported_transfer_cooldown_deadline_survives_enqueue_and_native_restart() {
+    let fixture = Fixture::new();
+    let mut app = ready(&fixture);
+    let deadline = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+        + 120_000;
+    app.ok(json!({
+        "command":"flood_fixture","action":"enqueue","ids":["imported-cooldown"],
+        "initialStatus":"cooldown","retryAt":deadline,
+    }));
+    let before = wait(&mut app, |state| state["cycles"].as_u64().unwrap() >= 1);
+    assert_eq!(job(&before, "imported-cooldown")["status"], "cooldown");
+    assert_eq!(job(&before, "imported-cooldown")["retryAt"], deadline);
+    assert!(before["calls"].as_array().unwrap().is_empty());
+    let revision = job(&before, "imported-cooldown")["revision"].clone();
+    app.stop();
+
+    let mut app = ready(&fixture);
+    let restored = wait(&mut app, |state| state["cycles"].as_u64().unwrap() >= 1);
+    assert_eq!(job(&restored, "imported-cooldown")["status"], "cooldown");
+    assert_eq!(job(&restored, "imported-cooldown")["retryAt"], deadline);
+    assert_eq!(job(&restored, "imported-cooldown")["revision"], revision);
+    std::thread::sleep(Duration::from_millis(350));
+    let held = snapshot(&mut app);
+    assert_eq!(job(&held, "imported-cooldown")["status"], "cooldown");
+    assert!(held["calls"].as_array().unwrap().is_empty());
+    // A genuine enqueue still wakes the same restored engine and transport.
+    enqueue(&mut app, &["independent"], false);
+    let done = wait(&mut app, |state| {
+        job(state, "independent")["status"] == "completed"
+    });
+    assert_eq!(job(&done, "imported-cooldown")["retryAt"], deadline);
+    let calls = done["calls"].as_array().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0][0], "independent");
+    app.stop();
+}
+
+#[test]
+fn pause_during_preparation_resumes_the_same_durable_upload_without_stale_cancellation() {
+    let fixture = Fixture::new();
+    let mut app = ready(&fixture);
+    enqueue(&mut app, &["pause-upload"], false);
+    wait(&mut app, |state| state["preparation"] == 1);
+    let before = job(&snapshot(&mut app), "pause-upload").clone();
+    app.ok(action("pause"));
+    wait(&mut app, |state| {
+        job(state, "pause-upload")["status"] == "paused"
+    });
+    app.ok(action("resume"));
+    let done = wait(&mut app, |state| {
+        job(state, "pause-upload")["status"] == "completed"
+            || job(state, "pause-upload")["status"] == "failed"
+    });
+    assert_eq!(job(&done, "pause-upload")["status"], "completed", "{done}");
+    assert_eq!(
+        job(&done, "pause-upload")["publicationRandomId"],
+        before["publicationRandomId"]
+    );
+    assert_eq!(done["calls"].as_array().unwrap().len(), 1);
+    app.stop();
+}
+
+#[test]
+fn upload_rate_uses_recent_bytes_and_expires_while_the_network_is_idle() {
+    let fixture = Fixture::new();
+    let mut app = ready(&fixture);
+    enqueue(&mut app, &["pause-upload"], false);
+    wait(&mut app, |state| state["preparation"] == 1);
+    app.ok(json!({"command":"flood_fixture","action":"progress","bytes":20000}));
+    wait(&mut app, |state| {
+        job(state, "pause-upload")["transferredBytes"] == 20000
+    });
+    app.ok(json!({"command":"flood_fixture","action":"progress","bytes":100}));
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(
+        job(&snapshot(&mut app), "pause-upload")["transferredBytes"],
+        20000
+    );
+    std::thread::sleep(Duration::from_millis(550));
+    app.ok(json!({"command":"flood_fixture","action":"progress","bytes":24000}));
+    let moving = wait(&mut app, |state| {
+        job(state, "pause-upload")["speedBytesPerSec"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0
+    });
+    assert!(
+        job(&moving, "pause-upload")["speedBytesPerSec"]
+            .as_u64()
+            .unwrap()
+            < 20000
+    );
+    wait(&mut app, |state| {
+        job(state, "pause-upload")["speedBytesPerSec"] == 0
+    });
+    app.ok(action("pause"));
+    app.stop();
 }
 
 #[test]
@@ -105,6 +209,7 @@ fn cancellation_interrupts_a_waiting_sibling_within_100ms() {
     assert_eq!(state["calls"].as_array().unwrap().len(), 1);
 }
 #[test]
+#[cfg(unix)]
 fn switching_profiles_keeps_telegram_cooldowns_with_their_original_owner() {
     let (fixture, _) = super::profiles::install_legacy();
     let mut app = Backend::start(&fixture.0);

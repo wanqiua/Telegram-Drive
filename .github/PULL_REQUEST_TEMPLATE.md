@@ -10,8 +10,7 @@ Check only what you ran successfully. For a bug fix, identify the E2E journey th
 - [ ] Ran `node scripts/check-test-policy.cjs`, the application security check and the workflow pin check.
 - [ ] In `app/`, ran `npm run i18n:validate`, `npm run build:verify` and `npm run test:e2e`.
 - [ ] In `app/src-tauri/`, ran `cargo fmt --all -- --check`, Clippy with warnings denied and `cargo test --locked --features native-e2e --test native_e2e`.
-- [ ] For supporter changes, ran the Worker type check, local D1 E2E suite, Wrangler dry run and Worker-to-app token journey.
 
 ## Remaining checks and compatibility
 
-Describe any remaining acceptance steps. Flag changes affecting account isolation, TDENC2, transfers, the $5 lifetime supporter contract or release protections. Keep private data and credentials out of this report.
+Describe any remaining acceptance steps. Flag changes affecting account isolation, TDENC2, transfers, or release protections. Keep private data and credentials out of this report.

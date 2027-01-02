@@ -15,11 +15,12 @@ jobs:
   build:
     if: github.repository == 'wanqiua/Telegram-Drive'
     runs-on: windows-2025
-    timeout-minutes: 90
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
@@ -32,35 +33,53 @@ jobs:
       - name: Verify tagged source and repository checks
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           $version = (Get-Content app/package.json -Raw | ConvertFrom-Json).version
           if ($env:GITHUB_REF_NAME -cnotmatch ('^fork-windows-v' + [regex]::Escape($version) + '-r[1-9][0-9]*$')) {
             throw 'The tag must match the application version and include a positive fork revision.'
           }
           if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'Checkout differs from the push event commit.' }
+          "VITE_FORK_REVISION=$($env:GITHUB_REF_NAME.Split('-')[-1])" >> $env:GITHUB_ENV
+          "VITE_FORK_COMMIT=$(git rev-parse --short=12 HEAD)" >> $env:GITHUB_ENV
+          "VITE_WINDOWS_FORK=1" >> $env:GITHUB_ENV
+          "TELEGRAM_DRIVE_MOBILE=0" >> $env:GITHUB_ENV
           node scripts/check-workflow-pins.cjs
           node scripts/check-rust-formatting.cjs
           node scripts/check-rust-advisory-baseline.cjs
           node scripts/check-test-policy.cjs
           node scripts/check-app-security.cjs
-          node scripts/check-android-publication.cjs --tracked-only --strict
+          # Check all fork commits since the last published Windows release, even on a tag checkout.
+          $base = '6aa416a9f077494672c44cb63c328a166ed6d418'
+          git merge-base --is-ancestor $base $env:GITHUB_SHA
+          node scripts/check-android-publication.cjs --strict --range "$base..$env:GITHUB_SHA"
           cargo fmt --manifest-path app/src-tauri/Cargo.toml --all -- --check
           node scripts/e2e/packaged-startup.e2e.cjs
       - name: Install locked frontend dependencies
         run: npm --prefix app ci
       - name: Check frontend dependency licenses
         run: node scripts/check-node-licenses.cjs app
-      - name: Exercise Windows file selection and account isolation
-        working-directory: app
-        env:
-          VITE_WINDOWS_FORK: '1'
+      - name: Verify media tools and exercise desktop and native journeys
+        shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          ./scripts/prepare-fork-media.ps1
+          $media = (Resolve-Path 'app/src-tauri/target/fork-windows/media').Path
+          $env:Path = "$media;$env:Path"
+          $env:TELEGRAM_DRIVE_TEST_FFMPEG = Join-Path $media 'ffmpeg.exe'
+          node scripts/check-ipc-contract.cjs
+          node --test --test-concurrency=1 scripts/e2e/ipc-contract.e2e.cjs scripts/e2e/windows-profile-migration.e2e.cjs
+          $env:CARGO_PROFILE_TEST_DEBUG = '0'
+          cargo test --locked --manifest-path app/src-tauri/Cargo.toml --features native-e2e --test native_e2e -- file_tags:: media_external:: media_external_direct:: media_virtual:: media_hls:: media_split:: media_split_temp:: media_split_lifecycle:: split_naming:: system_proxy --test-threads=1
+          Push-Location app
           npx playwright install chromium
-          npm run test:e2e -- tests/e2e/windows-file-selection.spec.ts tests/multi-account.spec.ts
+          npm run test:e2e -- --project=production-journeys tests/e2e/windows-feature-parity.spec.ts tests/e2e/windows-file-selection.spec.ts tests/e2e/login-proxy.spec.ts tests/e2e/desktop-media-tags.spec.ts tests/e2e/media-window.spec.ts tests/e2e/media-local-player.spec.ts tests/e2e/media-split-storage.spec.ts tests/e2e/media-split-temporary.spec.ts tests/e2e/advertising-removed.spec.ts tests/e2e/transfer-cleanup.spec.ts tests/e2e/upload-mode-preference.spec.ts tests/multi-account.spec.ts
+          Pop-Location
       - name: Build and inspect Windows packages
-        run: ./scripts/build-fork-windows.ps1 -OutputDirectory ./fork-windows-output
+        run: ./scripts/build-fork-windows.ps1 -OutputDirectory ./fork-windows-output -Revision $env:VITE_FORK_REVISION -MediaTools app/src-tauri/target/fork-windows/ffmpeg-9.1-full_build-shared/bin
       - name: Exercise the installed and extracted applications
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           ./scripts/smoke-windows-package.ps1 -BundleDirectory fork-windows-output -OfflineDependencies
           $archive = Get-ChildItem fork-windows-output -Filter '*-portable.zip' -File
           ./scripts/smoke-fork-portable.ps1 -Archive $archive.FullName
@@ -69,7 +88,7 @@ jobs:
         run: |
           $source = "$env:GITHUB_REF_NAME-source.zip"
           git archive --format=zip "--prefix=$env:GITHUB_REF_NAME/" "--output=fork-windows-output/$source" $env:GITHUB_SHA
-          Get-ChildItem fork-windows-output -File | Sort-Object Name | ForEach-Object {
+          Get-ChildItem fork-windows-output -File | Where-Object Name -ne 'SHA256SUMS.txt' | Sort-Object Name | ForEach-Object {
             '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name
           } | Join-String -Separator ([string][char]10) -OutputSuffix ([string][char]10) | Set-Content fork-windows-output/SHA256SUMS.txt -Encoding ascii -NoNewline
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -110,8 +129,10 @@ jobs:
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
           Drive for Telegram - Wanqiua is an independent Windows x64 build of [Telegram Drive](https://github.com/caamer20/Telegram-Drive), Copyright © 2026 Cameron Amer and contributors. License GPL-3.0-only. The upstream project and Telegram do not publish or endorse this build.
 
+          - 恢复登录前代理设置、标签管理、独立播放窗口、本地播放器、分段视频播放与合并、上传分片存储设置和单条传输记录清理。保留 Windows 紧凑布局和文件多选操作。
           - **安装版 / Installer** includes the Microsoft-signed Visual C++ v14 x64 and full offline WebView2 Runtime installers. Setup installs missing dependencies automatically.
           - **便携版 / Portable** includes the same offline dependencies. Extract the entire ZIP to a writable directory and run **Start.cmd**. Its launcher installs missing Windows runtimes before opening the app. Windows may request administrator approval for VC++ installation. Application profiles, cache and logs live in the adjacent app-data folder. Windows Credential Manager stays on the current computer.
+          - Both packages include FFmpeg and FFprobe 9.1 for split media playback, uploads and merging.
           - Both packages include complete runtime installers and support offline dependency setup. Runtime installation can add shared Windows components.
           - Both application builds are unsigned. Windows may display a SmartScreen prompt.
           - The source ZIP contains the exact corresponding source and build instructions. Check the downloads with SHA256SUMS.txt. Source commit [$GITHUB_SHA](https://github.com/$repo/commit/$GITHUB_SHA).
@@ -119,7 +140,7 @@ jobs:
           if gh release view "$tag" --repo "$repo" --json isDraft --jq .isDraft > "$RUNNER_TEMP/is-draft"; then
             test "$(cat "$RUNNER_TEMP/is-draft")" = true
           else
-            gh release create "$tag" --repo "$repo" --verify-tag --draft --title "Telegram Drive 4.6.0 Windows" --notes-file "$RUNNER_TEMP/release-notes.md"
+            gh release create "$tag" --repo "$repo" --verify-tag --draft --title "Telegram Drive Windows $tag" --notes-file "$RUNNER_TEMP/release-notes.md"
           fi
           gh release upload "$tag" --repo "$repo" "${installers[0]}" "${portable[0]}" "$tag-source.zip" SHA256SUMS.txt --clobber
           test "$(gh api "repos/$repo/commits/$tag" --jq .sha)" = "$GITHUB_SHA"

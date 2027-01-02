@@ -54,7 +54,7 @@ async function mountOrganization(page: Page) {
     await page.goto('/__organization_browser?mode=hub');
 }
 
-test('organization export verifies the file and import previews local conflict decisions before applying', async ({ page }) => {
+test('organization export verifies the file and import previews local conflict decisions before applying', { tag: '@dev-fixture' }, async ({ page }) => {
     await mountOrganization(page);
     await page.getByRole('button', { name: 'Export organization', exact: true }).click();
     const secret = page.getByRole('dialog');
@@ -91,7 +91,7 @@ test('organization export verifies the file and import previews local conflict d
 });
 
 
-test('organization errors distinguish authentication, reader limits and changed previews', async ({ page }) => {
+test('organization errors distinguish authentication, reader limits and changed previews', { tag: '@dev-fixture' }, async ({ page }) => {
     await mountOrganization(page);
     for (const [code, message] of [
         ['ORGANIZATION_AUTH_FAILED', 'The backup could not be authenticated. Check its passphrase and that the file is complete.'],
@@ -109,7 +109,7 @@ test('organization errors distinguish authentication, reader limits and changed 
 });
 
 
-test('organization review pages bound controls and preserve choices while confirmation waits for a page', async ({ page }) => {
+test('organization review pages bound controls and preserve choices while confirmation waits for a page', { tag: '@dev-fixture' }, async ({ page }) => {
     await mountOrganization(page);
     await page.evaluate(() => { (window as any).__organizationPages = true; });
     await page.getByRole('button', { name: 'Import organization', exact: true }).click();
@@ -144,7 +144,7 @@ test('organization review pages bound controls and preserve choices while confir
     expect(applied.decisions).toEqual({ 'collection:c000': 'backup', 'collection:c050': 'both' });
 });
 
-test('organization page revision change discards the pending approval and all cross-page choices', async ({ page }) => {
+test('organization page revision change discards the pending approval and all cross-page choices', { tag: '@dev-fixture' }, async ({ page }) => {
     await mountOrganization(page);
     await page.evaluate(() => { (window as any).__organizationPages = true; });
     const start = async () => {

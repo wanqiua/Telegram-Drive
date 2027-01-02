@@ -8,6 +8,63 @@ use grammers_client::types::Media;
 use std::sync::Arc;
 use tauri::{AppHandle, Manager, State};
 
+#[derive(Clone)]
+struct PlainSource {
+    client: grammers_client::Client,
+    connection: u64,
+    media: Media,
+    caption: String,
+}
+static PLAIN_SOURCES: std::sync::LazyLock<crate::server::MediaResolutionCache<PlainSource>> =
+    std::sync::LazyLock::new(|| {
+        crate::server::MediaResolutionCache::new(64, std::time::Duration::from_secs(120))
+    });
+static SOURCE_ACCOUNT: std::sync::Mutex<Option<AccountGuard>> = std::sync::Mutex::new(None);
+
+fn watch_source_account(account: &AccountGuard) {
+    let mut watched = SOURCE_ACCOUNT
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if watched
+        .as_ref()
+        .is_some_and(|watched| watched.same_session(account))
+    {
+        return;
+    }
+    *watched = Some(account.clone());
+    let account = account.clone();
+    tokio::spawn(async move {
+        account.replaced().await;
+        PLAIN_SOURCES.clear_account(&account);
+        let mut watched = SOURCE_ACCOUNT
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if watched
+            .as_ref()
+            .is_some_and(|watched| watched.same_session(&account))
+        {
+            *watched = None;
+        }
+    });
+}
+
+#[cfg(feature = "native-e2e")]
+pub(crate) fn retained_source_count() -> usize {
+    PLAIN_SOURCES.retained_count()
+}
+
+pub(crate) fn invalidate_plain_video(account: &AccountGuard, folder: Option<i64>, ids: &[i32]) {
+    PLAIN_SOURCES.invalidate(account, folder, ids);
+    #[cfg(desktop)]
+    crate::media_virtual::invalidate_sources(account, folder, ids);
+}
+
+#[cfg(feature = "native-e2e")]
+pub(crate) fn expire_plain_sources(account: &AccountGuard, folder: Option<i64>) {
+    // Controlled TTL expiry, without a remote identity-change notification.
+    PLAIN_SOURCES.invalidate(account, folder, &[]);
+}
+
 #[derive(serde::Serialize)]
 pub struct VideoMetadata {
     pub duration_secs: Option<f64>,
@@ -42,7 +99,12 @@ pub(crate) async fn plain_video(
     folder_id: Option<i64>,
     message_id: i32,
 ) -> Result<Option<(grammers_client::Client, Media)>, String> {
-    let client = state.client.lock().await.clone();
+    account.validate()?;
+    watch_source_account(account);
+    let (client, connection) = {
+        let client = state.client.lock().await;
+        (client.clone(), state.sync_readiness.generation())
+    };
     let Some(client) = client else {
         crate::workspace::envelope_cache::require_unregistered(
             account, folder_id, message_id, None,
@@ -50,15 +112,57 @@ pub(crate) async fn plain_video(
         .await?;
         return Ok(None);
     };
-    let msg = preview_message(&client, state, account, folder_id, message_id).await?;
-    let media = msg.media().ok_or("No media")?;
+    let mut snapshot = None;
+    for _ in 0..2 {
+        let source = PLAIN_SOURCES
+            .resolve(account, (folder_id, message_id), || async {
+                #[cfg(feature = "native-e2e")]
+                if let Some(media) = crate::native_e2e::media_hls::resolve_direct_media(
+                    account, folder_id, message_id,
+                )? {
+                    return Ok(PlainSource {
+                        client: client.clone(),
+                        connection,
+                        media,
+                        caption: String::new(),
+                    });
+                }
+                let msg = preview_message(&client, state, account, folder_id, message_id).await?;
+                Ok(PlainSource {
+                    client: client.clone(),
+                    connection,
+                    media: msg.media().ok_or("No media")?,
+                    caption: msg.text().to_string(),
+                })
+            })
+            .await?;
+        if source.connection == connection {
+            snapshot = Some(source);
+            break;
+        }
+        PLAIN_SOURCES.invalidate(account, folder_id, &[message_id]);
+    }
+    if state.sync_readiness.generation() != connection {
+        PLAIN_SOURCES.invalidate(account, folder_id, &[message_id]);
+        return Err("MEDIA_RESOLUTION_CHANGED".into());
+    }
+    let source = snapshot.ok_or("MEDIA_RESOLUTION_CHANGED")?;
+    // The snapshot retains the client whose owner preview_message verified.
+    // Never pair a cached document with an unrelated replacement client.
+    let client = source.client;
+    let media = source.media;
+    #[cfg(feature = "native-e2e")]
+    if crate::native_e2e::media_hls::direct_media_fixture(account, folder_id, message_id).is_some()
+    {
+        return Ok(Some((client, media)));
+    }
     ensure_plaintext_media(
         account,
         &client,
         folder_id,
         message_id,
         &media,
-        msg.text(),
+        &source.caption,
         PlaintextUse::Preview,
     )
     .await?;

@@ -53,11 +53,10 @@ test('onboarding, Help and shortcut data arrays follow the saved language throug
   await expect(shortcuts.getByText('⌘/Ctrl F', { exact: true })).toBeVisible();
   await shortcuts.getByRole('button', { name: es.ui_copy.close_shortcuts, exact: true }).click();
   expect(await nativeCalls(page, 'cmd_auth_qr_login')).toHaveLength(0);
-  expect(await nativeCalls(page, 'cmd_begin_supporter_checkout')).toHaveLength(0);
 });
 
 
-test('encrypted settings warnings, entered passphrase and badge explanation survive a language switch', async ({ page }) => {
+test('encrypted settings warnings, entered passphrase and badge explanation survive a language switch', { tag: '@dev-fixture' }, async ({ page }) => {
   await desktopFixture(page, { settings: { language: 'es', telegramSettingsSyncEnabled: true, videoFilenameCaption: false } });
   await page.goto('/?a11y-fixture=locale-arrays');
   await expect(page.getByRole('heading', { name: 'Sincronización cifrada de ajustes', exact: true })).toBeVisible();
@@ -89,11 +88,11 @@ test('encrypted settings warnings, entered passphrase and badge explanation surv
   expect(calls).toHaveLength(1);
   expect(calls[0].args.passphrase).toBe('fixture-sync-passphrase');
   expect(calls[0].args.settings.videoFilenameCaption).toBe(false);
-  for (const excluded of ['supporter_activation', 'proxyPassword', 'crashReportingEnabled']) expect(calls[0].args.settings).not.toHaveProperty(excluded);
+  expect(calls[0].args.settings).not.toHaveProperty('proxyPassword');
 });
 
 
-test('translated theme and advanced arrays preserve stored identifiers and owner theme names', async ({ page }) => {
+test('translated theme and advanced arrays preserve stored identifiers and owner theme names', { tag: '@dev-fixture' }, async ({ page }) => {
   const ownerName = 'Owner theme: café & 東京';
   await desktopFixture(page, { settings: { language: 'es' } });
   await page.addInitScript(name => {

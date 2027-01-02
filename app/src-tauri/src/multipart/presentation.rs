@@ -45,6 +45,7 @@ pub(crate) async fn metadata(
         is_pinned: flags.1,
         is_multipart: true,
         part_count: None,
+        split_media: None,
     };
     let Ok(peer) = message.peer() else {
         return file;

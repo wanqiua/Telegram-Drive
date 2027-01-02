@@ -57,7 +57,7 @@ impl TransferEngine {
             }
             self.profile_paused.store(true, Ordering::Release);
             for id in active.keys() {
-                commands::fs::cancel_running_transfer(
+                app_commands::fs::cancel_running_transfer(
                     id.clone(),
                     self.app.state::<TelegramState>(),
                 )

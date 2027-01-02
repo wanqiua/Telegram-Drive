@@ -1,5 +1,15 @@
 /// <reference types="vite/client" />
 
+declare module 'virtual:connection-settings' {
+  export const ConnectionSettings: import('react').ComponentType<{onClose: () => void; onApplied: () => void}>;
+}
+
+declare module 'virtual:telegram-drive-dashboard' {
+  export const Dashboard: import('react').ComponentType<{
+    onLogout: () => void;
+  }>;
+}
+
 declare module 'virtual:telegram-drive-locale-keys' {
   const url: string | null;
   export default url;

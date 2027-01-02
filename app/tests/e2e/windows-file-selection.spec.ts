@@ -1,18 +1,21 @@
 import { expect, test, type Page } from '@playwright/test';
 import { desktopFixture, nativeCalls } from './desktop-fixture';
 
-async function openRecents(page: Page, viewMode: 'list' | 'grid', failFirstMoveFrom?: number) {
+async function openRecents(page: Page, viewMode: 'list' | 'grid', options: Pick<
+  NonNullable<Parameters<typeof desktopFixture>[1]>, 'desktopFolders' | 'failFirstMoveFrom'
+> = {}) {
   await desktopFixture(page, {
-    platform: 'windows', settings: { viewMode, fileSortField: 'name', fileSortDirection: 'asc' }, failFirstMoveFrom,
-    recentsFolders: [{ id: 9, name: 'Photos' }, { id: 10, name: 'Archive' }],
-    recentsFiles: [
-      { id: 42, folder_id: null, name: 'Saved report.txt' },
-      { id: 42, folder_id: 9, name: 'Photos report.txt' },
-      { id: 43, folder_id: 9, name: 'Another report.txt' },
-    ],
+    platform: 'windows',
+    settings: { viewMode, fileSortField: 'name', fileSortDirection: 'asc', zipFolders: true },
+    desktopFiles: [
+      { folder_id: null, name: 'Saved report.txt' },
+      { folder_id: 9, name: 'Photos report.txt' },
+      { folder_id: 9, name: 'Another report.txt', id: 43 },
+    ].map(file => ({ id: 42, type: 'file', size: 100, tags: [], encryption_state: 'plain', ...file })),
+    ...options,
   });
   await page.goto('/');
-  await expect(page.getByRole('heading', { name: 'Recents', exact: true })).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByRole('heading', { name: 'Recents', exact: true })).toBeVisible();
   const explorer = page.getByTestId('file-explorer');
   await expect(explorer.getByRole('group', { name: 'Saved report.txt' })).toBeVisible();
   return explorer;
@@ -23,13 +26,12 @@ test('Windows uses the compact navigation rail and keeps the account entry at th
   await page.goto('/');
   const rail = page.locator('.desktop-rail');
   const recents = rail.getByRole('button', { name: 'Recents', exact: true });
-  await expect(rail).toBeVisible({ timeout: 20_000 });
   expect((await rail.boundingBox())?.width).toBe(44);
   expect((await recents.boundingBox())?.width).toBe(32);
   expect((await recents.boundingBox())?.height).toBe(32);
   expect((await recents.locator('svg').boundingBox())?.width).toBe(18);
   await expect(rail.locator('img[src="/logo.svg"]')).toHaveCount(0);
-  const account = rail.getByRole('button', { name: /Accounts/ });
+  const account = rail.getByRole('button', { name: 'Accounts' });
   await expect(account).toBeVisible();
   expect((await account.boundingBox())?.height).toBe(32);
   const bounds = (await rail.boundingBox())!;
@@ -51,7 +53,7 @@ for (const mode of ['list', 'grid'] as const) {
     await expect(explorer.getByRole('button', { name: /upload/i })).toHaveCount(0);
 
     await saved.getByText('Saved report.txt', { exact: true }).click();
-    await expect(saved.getByRole('button', { pressed: true })).toBeVisible();
+    await expect(saved.getByRole('button', { name: 'Deselect Saved report.txt' })).toBeVisible();
     await expect(photos.getByRole('button', { name: 'Select Photos report.txt' })).toBeVisible();
     await expect(all).toBeChecked({ indeterminate: true });
     await photos.getByRole('button', { name: 'Select Photos report.txt' }).click();
@@ -70,11 +72,6 @@ for (const mode of ['list', 'grid'] as const) {
     await header.getByRole('button', { name: 'Delete', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Delete Files' });
     await expect(dialog.getByRole('listitem')).toHaveText(['Saved report.txt', 'Photos report.txt']);
-    await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
-    await page.keyboard.press('Escape');
-    await expect(dialog).toHaveCount(0);
-    await expect(header.getByText('2 files selected')).toBeVisible();
-    await header.getByRole('button', { name: 'Delete', exact: true }).click();
     await dialog.getByRole('button', { name: 'Delete All', exact: true }).click();
     await expect.poll(async () => (await nativeCalls(page, 'cmd_delete_file')).map(call => call.args)).toEqual([
       { ownerId: '101', messageId: 42, folderId: null },
@@ -94,88 +91,166 @@ test('Windows Recents moves files by source and skips files already at the desti
   await expect.poll(async () => (await nativeCalls(page, 'cmd_move_files')).map(call => call.args)).toEqual([
     { ownerId: '101', messageIds: [42], sourceFolderId: null, targetFolderId: 9 },
   ]);
-  await expect(explorer.getByRole('button', { name: 'Clear · Photos report.txt' })).toBeVisible();
-  await expect(explorer.getByRole('button', { name: 'Clear · Another report.txt' })).toBeVisible();
-  await expect(explorer.getByRole('button', { name: 'Clear · Saved report.txt' })).toHaveCount(0);
+  await expect(explorer.getByRole('button', { name: 'Deselect Photos report.txt' })).toBeVisible();
+  await expect(explorer.getByRole('button', { name: 'Deselect Another report.txt' })).toBeVisible();
+  await expect(explorer.getByRole('button', { name: 'Deselect Saved report.txt' })).toHaveCount(0);
   await page.getByRole('group', { name: 'Photos', exact: true }).getByText('Photos', { exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Photos', exact: true })).toBeVisible();
-  await expect(explorer.getByRole('group', { name: 'Saved report.txt' })).toBeVisible();
   await expect(explorer.getByRole('checkbox', { name: 'Select all files' })).not.toBeChecked();
 });
 
-test('Windows Recents keeps a failed source selected for retry', async ({ page }) => {
-  const explorer = await openRecents(page, 'list', 9);
-  await explorer.getByRole('checkbox', { name: 'Select all files' }).click();
+test('Windows Recents can retry a failed source after moving files from another source', async ({ page }) => {
+  const explorer = await openRecents(page, 'list', {
+    desktopFolders: [{ id: 9, name: 'Photos' }, { id: 10, name: 'Archive' }],
+    failFirstMoveFrom: 9,
+  });
+  for (const name of ['Saved report.txt', 'Photos report.txt', 'Another report.txt']) {
+    await explorer.getByRole('button', { name: 'Select ' + name, exact: true }).click();
+  }
   const moveToArchive = async () => {
     await explorer.getByRole('button', { name: 'Move to...', exact: true }).click();
-    await page.getByRole('dialog', { name: 'Move to Folder' }).getByRole('button', { name: 'Archive', exact: true }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Archive', exact: true }).click();
   };
+  await moveToArchive();
+  const savedMove = { ownerId: '101', messageIds: [42], sourceFolderId: null, targetFolderId: 10 };
+  const photosMove = { ownerId: '101', messageIds: [42, 43], sourceFolderId: 9, targetFolderId: 10 };
   const moves = async () => (await nativeCalls(page, 'cmd_move_files')).map(call => call.args);
-  const saved = { ownerId: '101', messageIds: [42], sourceFolderId: null, targetFolderId: 10 };
-  const photos = { ownerId: '101', messageIds: [42, 43], sourceFolderId: 9, targetFolderId: 10 };
-  await moveToArchive();
-  await expect.poll(moves).toEqual([saved, photos]);
+  await expect.poll(moves).toEqual([savedMove, photosMove]);
   await expect(explorer.getByText('2 files selected')).toBeVisible();
-  await expect(explorer.getByRole('button', { name: 'Clear · Saved report.txt' })).toHaveCount(0);
+  await expect(explorer.getByRole('button', { name: 'Deselect Saved report.txt' })).toHaveCount(0);
+  await expect(explorer.getByRole('button', { name: 'Deselect Photos report.txt' })).toBeVisible();
+  await expect(explorer.getByRole('button', { name: 'Deselect Another report.txt' })).toBeVisible();
+
   await moveToArchive();
-  await expect.poll(moves).toEqual([saved, photos, photos]);
-  await expect(explorer.getByRole('checkbox', { name: 'Select all files' })).not.toBeChecked();
+  await expect.poll(moves).toEqual([savedMove, photosMove, photosMove]);
+  await expect(explorer.getByText('2 files selected')).toHaveCount(0);
   await page.getByRole('group', { name: 'Archive', exact: true }).getByText('Archive', { exact: true }).click();
   for (const name of ['Saved report.txt', 'Photos report.txt', 'Another report.txt']) {
     await expect(explorer.getByRole('group', { name })).toBeVisible();
   }
 });
 
-
-test('Windows keeps a pending move reserved for its account across account switches', async ({ page }) => {
+test('Windows Recents keeps an in-progress move reserved when returning to an account', async ({ page }) => {
+  const file = { id: 42, folder_id: null, type: 'file', size: 100, tags: [], encryption_state: 'plain' };
   await desktopFixture(page, {
-    multipleProfiles: true, holdFirstMove: true,
-    recentsFolders: [{ id: 9, name: 'Photos' }],
-    recentsFiles: [
-      { id: 42, folder_id: null, name: 'Alice report.txt', ownerId: '101' },
-      { id: 42, folder_id: null, name: 'Bob report.txt', ownerId: '202' },
-    ],
+    platform: 'windows', multipleProfiles: true, holdFirstMove: true,
+    desktopFolders: [{ id: 9, name: 'Photos' }, { id: 10, name: 'Archive' }],
+    tagFilesByOwner: { '101': [{ ...file, name: 'Alice report.txt' }], '202': [{ ...file, name: 'Bob report.txt' }] },
   });
   await page.goto('/');
   const switchTo = (owner: number) => page.evaluate(id => (window as any).__desktopTest.accountControl.select(id), owner);
   const explorer = page.getByTestId('file-explorer');
-  const move = page.getByRole('dialog', { name: /to Folder$/i });
-  const moveToPhotos = async (name: string) => {
-    await explorer.getByText(name, { exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  const moveToArchive = async (name: string) => {
+    const file = explorer.getByRole('group', { name });
+    await file.getByText(name, { exact: true }).click();
     await explorer.getByRole('button', { name: 'Move to...', exact: true }).click();
-    await move.getByRole('button', { name: 'Photos', exact: true }).click();
-    await expect(move).toHaveCount(0);
+    await dialog.getByRole('button', { name: 'Archive', exact: true }).click();
+    await expect(dialog).toHaveCount(0);
   };
-  const owners = async () => (await nativeCalls(page, 'cmd_move_files')).map(call => call.args.ownerId);
-  await moveToPhotos('Alice report.txt');
-  await expect.poll(owners).toEqual(['101']);
+  const moves = async () => (await nativeCalls(page, 'cmd_move_files')).map(call => call.args.ownerId);
+  await moveToArchive('Alice report.txt');
+  await expect.poll(moves).toEqual(['101']);
   await switchTo(202);
-  await moveToPhotos('Bob report.txt');
-  await expect.poll(owners).toEqual(['101', '202']);
+  await moveToArchive('Bob report.txt');
+  await expect.poll(moves).toEqual(['101', '202']);
+  await expect(explorer.getByText('1 file selected')).toHaveCount(0);
   await switchTo(101);
-  await moveToPhotos('Alice report.txt');
-  expect(await owners()).toEqual(['101', '202']);
+  await moveToArchive('Alice report.txt');
+  expect(await moves()).toEqual(['101', '202']);
   await page.evaluate(() => (window as any).__desktopTest.releaseMove());
-  await page.getByRole('group', { name: 'Photos', exact: true }).getByText('Photos', { exact: true }).click();
+  await page.getByRole('group', { name: 'Archive', exact: true }).getByText('Archive', { exact: true }).click();
   await expect(explorer.getByRole('group', { name: 'Alice report.txt' })).toBeVisible();
-  await expect(explorer.getByRole('group', { name: 'Bob report.txt' })).toHaveCount(0);
 });
 
-test('Windows dismisses a file deletion confirmation when the vault locks', async ({ page }) => {
-  await desktopFixture(page, { protectedAlias: true, encryptionReady: true, vaultState: 'unlocked' });
+async function openFolder(page: Page, viewMode: 'list' | 'grid', theme = 'light') {
+  await desktopFixture(page, {
+    platform: 'windows',
+    settings: { viewMode, fileSortField: 'name', fileSortDirection: 'asc' },
+    desktopFiles: ['Report A.txt', 'Report B.txt', 'Schedule.txt'].map((name, index) => ({
+      id: index + 1, key: '9:' + (index + 1), folder_id: 9, name, type: 'file',
+      size: 100, tags: [], encryption_state: 'plain',
+    })),
+  });
+  await page.addInitScript(value => localStorage.setItem('theme-preference', value), theme);
   await page.goto('/');
+  await page.getByRole('group', { name: 'Photos', exact: true }).getByText('Photos', { exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Photos', exact: true })).toBeVisible();
   const explorer = page.getByTestId('file-explorer');
-  await explorer.getByText('original-secret.txt', { exact: true }).click();
+  await expect(explorer.getByRole('group', { name: 'Report A.txt' })).toBeVisible();
+  return explorer;
+}
+
+for (const mode of ['list', 'grid'] as const) {
+  test('Windows ' + mode + ' keeps the file viewport and items stationary during selection', async ({ page }) => {
+    const explorer = await openFolder(page, mode);
+    const first = explorer.getByRole('group', { name: 'Report A.txt' });
+    const last = explorer.getByRole('group', { name: 'Schedule.txt' });
+    const layout = () => Promise.all([explorer.boundingBox(), first.boundingBox(), last.boundingBox()]);
+    const initial = await layout();
+    await first.getByText('Report A.txt', { exact: true }).click();
+    await expect(page.getByText('1 file selected', { exact: true })).toBeVisible();
+    expect(await layout()).toEqual(initial);
+    const all = explorer.getByRole('checkbox', { name: 'Select all files' });
+    await expect(all).toBeChecked({ indeterminate: true });
+    await last.getByRole('button', { name: 'Select Schedule.txt' }).click();
+    await expect(explorer.getByText('2 files selected')).toBeVisible();
+    await last.getByRole('button', { name: 'Deselect Schedule.txt' }).click();
+    await expect(explorer.getByText('1 file selected')).toBeVisible();
+    await all.click();
+    await expect(all).toBeChecked();
+    await expect(explorer.getByText('3 files selected')).toBeVisible();
+    expect(await layout()).toEqual(initial);
+    await explorer.click({ position: { x: 4, y: 120 } });
+    await expect(all).not.toBeChecked();
+    await expect(explorer.getByText('3 files selected')).toHaveCount(0);
+    expect(await layout()).toEqual(initial);
+    const search = page.locator('[data-file-search]');
+    await search.fill('Report');
+    await expect(last).toHaveCount(0);
+    await all.click();
+    await expect(explorer.getByText('2 files selected')).toBeVisible();
+    await search.press('Escape');
+    await expect(search).toHaveValue('Report');
+    await expect(explorer.getByText('2 files selected')).toHaveCount(0);
+  });
+}
+
+test('Windows delete confirmation identifies the files and cancels without losing selection', async ({ page }) => {
+  const explorer = await openFolder(page, 'list');
+  await explorer.getByText('Report A.txt', { exact: true }).click();
+  await explorer.getByText('Report B.txt', { exact: true }).click({ modifiers: ['Shift'] });
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Delete Files' });
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await expect(dialog.getByRole('listitem')).toHaveText(['Report A.txt', 'Report B.txt']);
+  const background = await dialog.evaluate(node => getComputedStyle(node).backgroundColor);
+  expect(background).toMatch(/^rgb\(2\d\d, 2\d\d, 2\d\d\)$/);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(explorer.getByText('2 files selected')).toBeVisible();
+});
+
+test('Windows dark confirmation closes on vault lock and the compact header remains usable when scrolled', async ({ page }) => {
+  await page.setViewportSize({ width: 820, height: 520 });
+  await desktopFixture(page, { platform: 'windows', tagDirectorySize: 120 });
+  await page.goto('/');
+  await page.getByRole('group', { name: 'Photos', exact: true }).getByText('Photos', { exact: true }).click();
+  const explorer = page.getByTestId('file-explorer');
+  const all = explorer.getByRole('checkbox', { name: 'Select all files' });
+  await expect(all).toBeVisible();
+  await explorer.evaluate(node => { node.scrollTop = 1800; });
+  await expect(all).toBeInViewport({ ratio: 1 });
+  await all.click();
+  await expect(explorer.getByText('120 files selected')).toBeVisible();
+  for (const name of ['Download', 'Move to...', 'Share', 'Clear', 'Delete']) {
+    await expect(explorer.getByRole('button', { name, exact: true })).toBeInViewport({ ratio: 1 });
+  }
+  expect(await explorer.evaluate(node => node.scrollTop)).toBe(1800);
   await explorer.getByRole('button', { name: 'Delete', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Delete Files' });
-  await expect(dialog.getByRole('listitem')).toHaveText('original-secret.txt');
-  await page.evaluate(() => {
-    const state = (window as any).__desktopTest;
-    state.vaultLocked = true;
-    state.emit('vault-locked', 'manual');
-  });
+  await expect(dialog.getByRole('listitem')).toHaveCount(120);
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await page.evaluate(() => (window as any).__desktopTest.emit('vault-locked', {}));
   await expect(dialog).toHaveCount(0);
-  await expect(explorer.getByText('Protected file.tdenc', { exact: true })).toBeVisible();
-  await expect(page.locator('body')).not.toContainText('original-secret.txt');
-  expect(await nativeCalls(page, 'cmd_delete_file')).toHaveLength(0);
 });

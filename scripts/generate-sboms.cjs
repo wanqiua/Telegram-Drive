@@ -81,11 +81,10 @@ function deduplicate(components) {
 }
 
 const appNpm = npmComponents(path.join(repositoryRoot, 'app'));
-const workerNpm = npmComponents(path.join(repositoryRoot, 'supporter-service'));
 const cargoLock = fs.readFileSync(path.join(repositoryRoot, 'app', 'src-tauri', 'Cargo.lock'));
 const cliLock = fs.readFileSync(path.join(repositoryRoot, 'cli', 'Cargo.lock'));
-const inputDigest = sha256(Buffer.concat([appNpm.lockBody, workerNpm.lockBody, cargoLock, cliLock]));
-const components = deduplicate([...appNpm.components, ...workerNpm.components, ...rustComponents("app/src-tauri"), ...rustComponents("cli")]);
+const inputDigest = sha256(Buffer.concat([appNpm.lockBody, cargoLock, cliLock]));
+const components = deduplicate([...appNpm.components, ...rustComponents("app/src-tauri"), ...rustComponents("cli")]);
 
 const sbom = {
   bomFormat: 'CycloneDX',
@@ -101,7 +100,7 @@ const sbom = {
     },
     properties: [
       { name: 'telegram-drive:source-lock-digest', value: inputDigest },
-      { name: 'telegram-drive:scope', value: 'Locked desktop, Worker and CLI source dependencies. The CLI is not bundled with the desktop app.' },
+      { name: 'telegram-drive:scope', value: 'Locked application and CLI source dependencies. The CLI is not bundled with the desktop app.' },
       { name: 'telegram-drive:commit', value: process.env.GITHUB_SHA || 'local' },
     ],
   },

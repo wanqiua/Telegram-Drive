@@ -22,6 +22,40 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Err("Not a fixture".into());
     }
     let args: Vec<_> = std::env::args().collect();
+    if root.join("media-player-fixture").is_file() {
+        std::fs::write(
+            root.join("media-player-args.json"),
+            serde_json::to_vec(&args[1..])?,
+        )?;
+        {
+            use std::io::Write;
+            let mut invocations = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(root.join("media-player-invocations.jsonl"))?;
+            serde_json::to_writer(&mut invocations, &args[1..])?;
+            invocations.write_all(b"\n")?;
+        }
+        if root.join("media-player-failure").is_file() {
+            return Err(
+                "Controlled player refused http://localhost:14201/?token=private-player-capability"
+                    .into(),
+            );
+        }
+        let target = args.get(1).ok_or("Missing media target")?;
+        let local_media = target.ends_with(".mp4")
+            && std::path::Path::new(target)
+                .canonicalize()?
+                .starts_with(&root);
+        let loopback = ["http://localhost:", "http://127.0.0.1:", "http://[::1]:"]
+            .iter()
+            .any(|prefix| target.starts_with(prefix));
+        if !loopback && !target.ends_with(".m3u8") && !local_media {
+            return Err("Unexpected media target".into());
+        }
+        std::fs::write(root.join("media-player-target"), target)?;
+        return Ok(());
+    }
     if root.join("ffmpeg-mode").is_file() {
         if args.get(1).map(String::as_str) == Some("-version") {
             println!("ffmpeg version 8.1.2 controlled native E2E helper");

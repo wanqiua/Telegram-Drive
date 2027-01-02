@@ -23,6 +23,7 @@ pub(crate) struct Transport {
     claims: Mutex<Vec<(String, Instant)>>,
     release: Notify,
     resumed: AtomicU64,
+    preparation: AtomicU64,
 }
 
 pub(crate) fn scheduling(app: &AppHandle) {
@@ -61,18 +62,50 @@ pub(crate) fn publish(app: &AppHandle, path: &str, id: &str) -> Option<Result<St
     })
 }
 
+pub(crate) async fn before_publish(
+    app: &AppHandle,
+    id: &str,
+    cancel: &mut tokio::sync::oneshot::Receiver<()>,
+) -> Result<(), String> {
+    if id != "pause-upload" {
+        return Ok(());
+    }
+    let Some(transport) = app.try_state::<Transport>() else {
+        return Ok(());
+    };
+    if transport.preparation.fetch_add(1, Ordering::SeqCst) != 0 {
+        return Ok(());
+    }
+    tokio::select! { _ = transport.release.notified() => Ok(()), _ = cancel => Err("Transfer cancelled".into()) }
+}
+
 impl Driver {
     pub(super) async fn flood_fixture(&mut self, input: Value) -> Result<Value, String> {
+        #[cfg(unix)]
         let root = self.profile_root(&json!({"integrationProfile":true}))?;
+        #[cfg(windows)]
+        let root = self.root.clone();
         let app = self.sync_app()?.handle().clone();
         let owner = AccountGuard::open(&root, None)?.owner.to_string();
         let action = text(&input, "action")?;
         if action == "boot" {
+            if app
+                .try_state::<Arc<crate::vpn_optimizer::NetworkConfig>>()
+                .is_none()
+            {
+                app.manage(self.network.clone());
+            }
+            if app
+                .try_state::<Arc<crate::bandwidth::BandwidthManager>>()
+                .is_none()
+            {
+                app.manage(self.bandwidth.clone());
+            }
             if !app.manage(Transport::default()) {
                 return Err("Already running".into());
             }
             if app.try_state::<Arc<TransferEngine>>().is_none() {
-                app.manage(TransferEngine::initialize(app.clone())?);
+                app.manage(TransferEngine::initialize_at(app.clone(), root.clone())?);
             }
             queue::cmd_transfer_set_limits(2, 1, Some(false), app.state()).await?;
             app.state::<Arc<TransferEngine>>().start();
@@ -81,6 +114,19 @@ impl Driver {
         let transport = app.try_state::<Transport>().ok_or("Transport missing")?;
         let engine = app.state::<Arc<TransferEngine>>();
         match action {
+            "pause" => {
+                queue::cmd_transfer_pause("pause-upload".into(), Some(owner), app.state()).await?;
+                Ok(json!(true))
+            }
+            "resume" => {
+                queue::cmd_transfer_resume("pause-upload".into(), Some(owner), app.state()).await?;
+                Ok(json!(true))
+            }
+            "progress" => {
+                use tauri::Emitter;
+                app.emit("upload-progress", json!({"id":"pause-upload","percent":20,"uploaded_bytes":input["bytes"],"total_bytes":100000,"speed_bytes_per_sec":999999})).map_err(error)?;
+                Ok(json!(true))
+            }
             "enqueue" => {
                 let ids: Vec<String> =
                     serde_json::from_value(input["ids"].clone()).map_err(error)?;
@@ -92,7 +138,8 @@ impl Driver {
                     requests.push(
                         serde_json::from_value(
                             json!({"id":id,"ownerId":owner,"filename":format!("{id}.bin"),
-                        "path":path,"direction":"upload","kind":"local_upload","totalBytes":7}),
+                        "path":path,"direction":"upload","kind":"local_upload","totalBytes":7,
+                        "initialStatus":input["initialStatus"],"retryAt":input["retryAt"]}),
                         )
                         .map_err(error)?,
                     );
@@ -144,7 +191,7 @@ impl Driver {
                 let jobs = engine.snapshot().await;
                 let sibling = engine.fixture_active("sibling").await;
                 Ok(
-                    json!({"cycles":transport.cycles.load(Ordering::SeqCst),"jobs":jobs,"siblingActive":sibling,
+                    json!({"cycles":transport.cycles.load(Ordering::SeqCst),"jobs":jobs,"siblingActive":sibling,"preparation":transport.preparation.load(Ordering::SeqCst),
                 "released":transport.resumed.load(Ordering::SeqCst)==1,
                 "calls":*transport.issued.lock().unwrap()}),
                 )

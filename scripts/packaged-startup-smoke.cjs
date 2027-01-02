@@ -10,13 +10,17 @@ async function boundedWait(promise, milliseconds) {
   finally { clearTimeout(timer); }
 }
 async function removeSmokeDirectory(directory) {
+  // Apply the existing ten-retry/100-ms budget once to the complete tree.
+  // Recursive rimraf retries at every ancestor and can multiply the deadline
+  // for a persistent child lock, so each individual removal has no retries.
+  const retryErrors = new Set(['EBUSY', 'EMFILE', 'ENFILE', 'ENOTEMPTY', 'EPERM']);
   for (let attempt = 0; ; attempt++) {
     try {
-      fs.rmSync(directory, { recursive: true, force: true });
+      await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 0 });
       return;
     } catch (error) {
-      if (attempt === 10 || !['EPERM', 'EBUSY', 'ENOTEMPTY'].includes(error.code)) throw error;
-      await new Promise(resolve => setTimeout(resolve, 100));
+      if (attempt === 10 || !retryErrors.has(error.code)) throw error;
+      await new Promise(resolve => setTimeout(resolve, (attempt + 1) * 100));
     }
   }
 }
@@ -98,9 +102,13 @@ async function main() {
         for (const name of ['app_data_dir', 'app_cache_dir', 'app_config_dir', 'app_local_data_dir']) {
           const location = value[name];
           const expected = name === 'app_cache_dir' && portableRoot ? path.join(portableRoot, 'caches') : portableRoot;
-          // Resolve both existing directories through the filesystem. Windows
-          // can report a different long/short or junction spelling of this root.
-          // Require the same physical directory, including the full cache suffix.
+          // A cold profile has no previews yet. Exercise cache creation only
+          // inside the verified adjacent profile, never at a reported path.
+          if (portableRoot && name === 'app_cache_dir') {
+            fs.mkdirSync(expected, { recursive: true });
+            if (!fs.lstatSync(expected).isDirectory()) throw new Error('Portable cache must be a local directory');
+          }
+          // Resolve both spellings, including the exact cache suffix, through the filesystem.
           const isolated = typeof location === 'string' && (expected
             ? path.isAbsolute(location) && fs.realpathSync.native(location) === fs.realpathSync.native(expected)
             : path.basename(location) === identifier);

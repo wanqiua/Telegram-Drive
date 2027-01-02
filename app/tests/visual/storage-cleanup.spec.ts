@@ -79,7 +79,7 @@ async function noHorizontalOverflow(page: Page, width: number) {
 }
 
 for (const width of [390, 1280]) {
-    test(`Storage ${width}px preserves kept files, confirms exact cache, saves limits and reports busy work`, async ({ page }, testInfo) => {
+    test(`Storage ${width}px preserves kept files, confirms exact cache, saves limits and reports busy work`, { tag: '@dev-fixture' }, async ({ page }, testInfo) => {
         await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
         await mount(page, 'storage');
         await expect(page.getByRole('heading', { name: 'Device storage', exact: true })).toBeVisible();
@@ -130,7 +130,7 @@ for (const width of [390, 1280]) {
         await expect(category('Downloaded files')).toContainText('Not measured on this device');
     });
 
-    test(`Cleanup ${width}px reviews duplicate sources, reports mixed outcomes and restores exact originals`, async ({ page }, testInfo) => {
+    test(`Cleanup ${width}px reviews duplicate sources, reports mixed outcomes and restores exact originals`, { tag: '@dev-fixture' }, async ({ page }, testInfo) => {
         await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
         await mount(page, 'cleanup');
         await expect(page.getByRole('heading', { name: 'Review and clean up', exact: true })).toBeVisible();

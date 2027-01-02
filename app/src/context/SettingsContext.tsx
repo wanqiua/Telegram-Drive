@@ -1,7 +1,6 @@
 import { createContext, useContext, useState, useEffect, ReactNode, useCallback, useRef } from 'react';
 import { clearProxyPassword } from '../services/networkSettings';
 import { DEFAULT_SETTINGS } from '../config/defaultSettings';
-import { configureCrashTelemetry } from '../services/crashTelemetry';
 import {
     readPersistedSettings,
     resolveLegacyProxyPassword,
@@ -15,7 +14,6 @@ interface SettingsContextType {
     settings: Settings;
     updateSetting: <K extends keyof Settings>(key: K, value: Settings[K]) => void;
     updateSettings: (updates: Partial<Settings>) => void;
-    setCrashReportingConsent: (allow: boolean) => void;
     resetSettings: () => void;
     isLoaded: boolean;
     hasStoredSettings: boolean;
@@ -37,7 +35,6 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
         setHasStoredSettings(true);
         setSettings(stored);
         latestSettingsRef.current = stored;
-        configureCrashTelemetry(stored.crashReportingConsentSeen === true && stored.crashReportingEnabled === true, stored.crashReportingConsentId);
     }, []);
     const [persistenceStatus, setPersistenceStatus] = useState<'loading' | 'saved' | 'saving' | 'error'>('loading');
     const persistenceQueueRef = useRef<Promise<void>>(Promise.resolve());
@@ -133,14 +130,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
         });
     }, [persistSettings]);
 
-    const setCrashReportingConsent = useCallback((allow: boolean) => {
-        const grant = allow ? crypto.getRandomValues(new Uint32Array(4)).join('-') : undefined;
-        configureCrashTelemetry(allow, grant);
-        updateSettings({ crashReportingEnabled: allow, crashReportingConsentSeen: true, crashReportingConsentId: grant });
-    }, [updateSettings]);
-
     const resetSettings = useCallback(() => {
-        configureCrashTelemetry(false);
         setSettings(DEFAULT_SETTINGS);
         latestSettingsRef.current = DEFAULT_SETTINGS;
         void persistSettings(DEFAULT_SETTINGS, DEFAULT_SETTINGS).catch(() => undefined);
@@ -155,7 +145,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     );
 
     return (
-        <SettingsContext.Provider value={{ settings, updateSetting, updateSettings, setCrashReportingConsent, resetSettings, isLoaded, hasStoredSettings, persistenceStatus, retryPersistence }}>
+        <SettingsContext.Provider value={{ settings, updateSetting, updateSettings, resetSettings, isLoaded, hasStoredSettings, persistenceStatus, retryPersistence }}>
             {children}
         </SettingsContext.Provider>
     );

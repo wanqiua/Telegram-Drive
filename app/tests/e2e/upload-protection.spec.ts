@@ -19,7 +19,7 @@ test('protected upload opens vault creation and cancellation never queues a file
   }
 });
 
-test('a failed protection dialog reload preserves existing transfers and permits a fresh selection', async ({ page }) => {
+test('a failed protection dialog reload preserves existing transfers and permits a fresh selection', { tag: '@dev-fixture' }, async ({ page }) => {
   await desktopFixture(page, { encryptionReady: true, populatedTransfers: true, persistTransfersAcrossReload: true, pickedUploadPaths: ['/fixtures/Holiday.mp4'] });
   await page.route('**/components/shared/UploadProtectionDialog.tsx*', route => route.abort());
   await page.goto('/');
@@ -35,7 +35,13 @@ test('a failed protection dialog reload preserves existing transfers and permits
   });
   const listCallsBeforeReload = (await nativeCalls(page, 'cmd_transfer_list')).length;
   await page.unroute('**/components/shared/UploadProtectionDialog.tsx*');
-  await dialog.getByRole('button', { name: 'Reload app', exact: true }).click();
+  // Arm the document-load observation before the UI requests its full reload.
+  // A warm source graph is not guaranteed when the DEV server serves many
+  // fixtures; assert recovery only after the replacement document has loaded.
+  await Promise.all([
+    page.waitForEvent('load'),
+    dialog.getByRole('button', { name: 'Reload app', exact: true }).click(),
+  ]);
   await expect(page.getByRole('button', { name: 'Upload', exact: true })).toBeVisible();
   await expect.poll(() => page.evaluate(() => (window as any).__desktopTest.jobs)).toEqual(jobsBeforeReload);
   await expect.poll(async () => (await nativeCalls(page, 'cmd_transfer_list')).length).toBeGreaterThan(listCallsBeforeReload);

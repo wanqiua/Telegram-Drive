@@ -5,6 +5,17 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
+const gitBash = path.join(process.env.ProgramFiles || 'C:\Program Files', 'Git', 'bin', 'bash.exe');
+const bash = process.platform === 'win32' && fs.existsSync(gitBash)
+  ? gitBash
+  : 'bash';
+function bashPath(file) {
+  if (process.platform !== 'win32') return file;
+  const converted = spawnSync(bash, ['-c', 'cygpath -u "$0"', file], { encoding: 'utf8' });
+  assert.ifError(converted.error);
+  assert.equal(converted.status, 0, converted.stderr);
+  return converted.stdout.trim();
+}
 
 // Exercise the shipped CLI programs as child processes against real files.
 // No generator implementation or internal function is imported by this suite.
@@ -25,64 +36,116 @@ function success(result) {
   assert.equal(result.status, 0, result.stderr || result.stdout);
 }
 
-test('the release gate checks the exact supporter contract with one authenticated TLS connection to the configured origin', async t => {
-  const https = require('node:https');
-  const { execFile } = require('node:child_process');
+// Run the shipped security checker in a temporary checkout. The fixtures keep
+// the real production CSP, capabilities and required release inputs; only the
+// REST source tree and its published contract are controlled.
+function restSecurityFixture(t) {
   const directory = fixture(t);
-  const cert = path.join(directory, 'loopback.pem');
-  const key = path.join(directory, 'loopback.key');
-  const certificateConfig = path.join(directory, 'openssl.cnf');
-  fs.writeFileSync(certificateConfig, [
-    '[req]', 'distinguished_name=subject', 'x509_extensions=server', 'prompt=no',
-    '[subject]', 'CN=localhost', '[server]', 'subjectAltName=IP:127.0.0.1',
-    'basicConstraints=critical,CA:TRUE', 'extendedKeyUsage=serverAuth',
-  ].join('\n'));
-  let openssl = 'openssl';
-  if (process.platform === 'win32' && spawnSync(openssl, ['version']).error?.code === 'ENOENT') {
-    const location = spawnSync('git', ['--exec-path'], { encoding: 'utf8' });
-    success(location);
-    openssl = path.resolve(location.stdout.trim(), '../../../usr/bin/openssl.exe');
+  const write = (name, contents) => {
+    const file = path.join(directory, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, contents);
+  };
+  for (const name of [
+    'scripts/check-app-security.cjs', '.cargo/config.toml',
+    'app/src-tauri/Cargo.toml', 'app/src-tauri/Cargo.lock',
+    'app/src-tauri/build.rs', 'app/src-tauri/build/search-support.rs',
+    'app/src-tauri/tauri.conf.json',
+    'app/src-tauri/capabilities/default.json',
+    'app/src-tauri/capabilities/mobile.json',
+  ]) {
+    write(name, fs.readFileSync(path.resolve(scripts, '..', name)));
   }
-  const generated = spawnSync(openssl, ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
-    '-config', certificateConfig, '-keyout', key, '-out', cert], { encoding: 'utf8' });
-  assert.ifError(generated.error);
-  success(generated);
-  const publicKey = crypto.generateKeyPairSync('ed25519').publicKey.export({ format: 'jwk' }).x;
-  const good = { status: 'ok', price: '5.00', currency: 'USD', max_active_devices: 3, terms_version: '2026-08-11', entitlement_public_key: publicKey };
-  let health = good;
-  let responseCode = 200;
-  const requests = [];
-  const server = https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, (req, res) => {
-    requests.push([req.method, req.url]);
-    if (responseCode === 0) return;
-    res.writeHead(responseCode, { 'content-type': 'application/json', ...(responseCode === 302 ? { location: '/redirect' } : {}) });
-    res.end(JSON.stringify(health));
-  });
-  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
-  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
-  const origin = 'https://127.0.0.1:' + server.address().port;
-  const check = (service = origin, expectedKey = publicKey) => new Promise(resolve => {
-    execFile(process.execPath, [path.join(scripts, 'check-supporter-release.cjs')], {
-      timeout: 16_000,
-      env: { ...process.env, NODE_EXTRA_CA_CERTS: cert, TELEGRAM_DRIVE_SUPPORTER_SERVICE_URL: service, TELEGRAM_DRIVE_SUPPORTER_PUBLIC_KEY: expectedKey },
-    }, (error, stdout, stderr) => resolve({ status: error ? error.code : 0, stdout, stderr }));
-  });
-  success(await check());
-  assert.deepEqual(requests, [['GET', '/health']]);
-  for (const [service, expectedKey] of [[origin.replace('https:', 'http:'), publicKey],
-    [origin + '\n', publicKey], [origin + '/', publicKey], [origin + '/health', publicKey], [origin + '?q=1', publicKey],
-    [origin.replace('https://', 'https://fixture@'), publicKey], [origin, ''], [origin, '_'.repeat(43)]]) {
-    assert.equal((await check(service, expectedKey)).status, 1);
-  }
-  assert.equal(requests.length, 1, 'invalid build inputs must fail before any request');
-  for (const mismatch of [{ status: 'degraded' }, { price: '5' }, { currency: 'EUR' }, { max_active_devices: 4 },
-    { terms_version: 'different' }, { terms_version: undefined }, { entitlement_public_key: crypto.randomBytes(32).toString('base64url') }]) {
-    health = { ...good, ...mismatch };
-    assert.equal((await check()).status, 1, Object.keys(mismatch).join());
-  }
-  health = good;
-  for (responseCode of [302, 503, 0]) assert.equal((await check()).status, 1);
-  assert.ok(requests.every(([method, url]) => method === 'GET' && url === '/health'));
+  const rootSource = 'mod health;\npub fn configure_api(cfg: &mut web::ServiceConfig) {\n'
+    + '  cfg.service(api_health).service(api_detail);\n}\n';
+  const healthSource = 'mod detail;\n#[get("/api/v1/health")]\n'
+    + 'pub(super) async fn api_health() -> impl Responder { HttpResponse::Ok() }\n';
+  const detailSource = '#[get("/api/v1/details")]\n'
+    + 'pub(super) async fn api_detail() -> impl Responder { HttpResponse::Ok() }\n';
+  write('app/src-tauri/src/api_routes.rs', rootSource);
+  write('app/src-tauri/src/api_routes/health.rs', healthSource);
+  write('app/src-tauri/src/api_routes/health/detail.rs', detailSource);
+  const contract = { paths: {
+    '/api/v1/health': { get: {} }, '/api/v1/details': { get: {} },
+  } };
+  write('app/src-tauri/api/openapi-v1.json', JSON.stringify(contract));
+  const check = () => {
+    const result = spawnSync(process.execPath, ['scripts/check-app-security.cjs'], {
+      cwd: directory, encoding: 'utf8', timeout: 15_000,
+    });
+    assert.ifError(result.error);
+    return result;
+  };
+  return { write, check, rootSource, healthSource, detailSource, contract };
+}
+
+test('REST security CLI accepts registered routes from the complete nested module tree', t => {
+  success(restSecurityFixture(t).check());
+});
+
+test('REST security CLI refuses a route omitted from the service registration', t => {
+  const current = restSecurityFixture(t);
+  current.write('app/src-tauri/src/api_routes.rs', current.rootSource.replace('.service(api_detail)', ''));
+  const result = current.check();
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /not registered.*api_detail/);
+});
+
+test('REST security CLI does not count service calls in an unused configuration function', t => {
+  const current = restSecurityFixture(t);
+  current.write('app/src-tauri/src/api_routes.rs', current.rootSource.replace('.service(api_detail)', '')
+    + 'fn unused_config(cfg: &mut web::ServiceConfig) { cfg.service(api_detail); }\n');
+  const result = current.check();
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /not registered.*api_detail/);
+});
+
+test('REST security CLI refuses duplicate route definitions in distinct modules', t => {
+  const current = restSecurityFixture(t);
+  current.write('app/src-tauri/src/api_routes/health.rs', 'mod duplicate;\n' + current.healthSource);
+  current.write('app/src-tauri/src/api_routes/health/duplicate.rs', '#[get("/api/v1/details")]\n'
+    + 'pub(super) async fn api_duplicate() -> impl Responder { HttpResponse::Ok() }\n');
+  current.write('app/src-tauri/src/api_routes.rs', current.rootSource.replace(
+    '.service(api_detail)', '.service(api_detail).service(api_duplicate)'));
+  const result = current.check();
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /duplicate route.*get \/api\/v1\/details/);
+});
+
+test('REST security CLI refuses duplicate and unknown service registrations', t => {
+  const current = restSecurityFixture(t);
+  current.write('app/src-tauri/src/api_routes.rs', current.rootSource.replace(
+    '.service(api_detail)', '.service(api_detail).service(api_detail)'));
+  const duplicate = current.check();
+  assert.notEqual(duplicate.status, 0);
+  assert.match(duplicate.stderr, /duplicate registration.*api_detail/);
+  current.write('app/src-tauri/src/api_routes.rs', current.rootSource.replace(
+    '.service(api_detail)', '.service(api_detail).service(api_missing)'));
+  const unknown = current.check();
+  assert.notEqual(unknown.status, 0);
+  assert.match(unknown.stderr, /unknown registration.*api_missing/);
+});
+
+test('REST security CLI refuses implementation and published-contract drift', t => {
+  const current = restSecurityFixture(t);
+  delete current.contract.paths['/api/v1/details'];
+  current.write('app/src-tauri/api/openapi-v1.json', JSON.stringify(current.contract));
+  const undocumented = current.check();
+  assert.notEqual(undocumented.status, 0);
+  assert.match(undocumented.stderr, /undocumented.*get \/api\/v1\/details/);
+  current.contract.paths['/api/v1/details'] = { get: {}, post: {} };
+  current.write('app/src-tauri/api/openapi-v1.json', JSON.stringify(current.contract));
+  const missing = current.check();
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /not implemented.*post \/api\/v1\/details/);
+});
+
+test('REST security CLI refuses a source module omitted from the compiled module graph', t => {
+  const current = restSecurityFixture(t);
+  current.write('app/src-tauri/src/api_routes/health.rs', current.healthSource.replace('mod detail;\n', ''));
+  const result = current.check();
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /unlinked route module.*detail\.rs/);
 });
 
 // The source generator resolves manifests relative to its own file. Run the
@@ -99,7 +162,7 @@ function sourceSbomFixture(t) {
   write('scripts/generate-sboms.cjs', fs.readFileSync(path.join(scripts, 'generate-sboms.cjs')));
   write('rust-toolchain.toml', fs.readFileSync(path.join(scripts, '../rust-toolchain.toml')));
   write('app/package.json', JSON.stringify({ version: '1.2.3' }));
-  for (const project of ['app', 'supporter-service']) {
+  for (const project of ['app']) {
     write(`${project}/package-lock.json`, JSON.stringify({
       lockfileVersion: 3, packages: { [`node_modules/${project}-fixture`]: { version: '2.3.4' } },
     }));
@@ -131,10 +194,10 @@ test('release artifacts pass through SBOM generation and an independently verifi
   assert.equal(sbom.specVersion, '1.5');
   assert.equal(sbom.metadata.component.version, '1.2.3');
   assert.deepEqual(sbom.components.map(component => component.purl).sort(), [
-    'pkg:cargo/cli-fixture@0.1.0', 'pkg:cargo/native-fixture@0.1.0', 'pkg:npm/app-fixture@2.3.4', 'pkg:npm/supporter-service-fixture@2.3.4',
+    'pkg:cargo/cli-fixture@0.1.0', 'pkg:cargo/native-fixture@0.1.0', 'pkg:npm/app-fixture@2.3.4',
   ]);
   const digest = crypto.createHash('sha256');
-  for (const file of ['app/package-lock.json', 'supporter-service/package-lock.json', 'app/src-tauri/Cargo.lock', 'cli/Cargo.lock']) {
+  for (const file of ['app/package-lock.json', 'app/src-tauri/Cargo.lock', 'cli/Cargo.lock']) {
     digest.update(fs.readFileSync(path.join(root, file)));
   }
   const property = sbom.metadata.properties.find(item => item.name === 'telegram-drive:source-lock-digest');
@@ -161,7 +224,7 @@ test('release artifacts pass through SBOM generation and an independently verifi
 });
 
 test('missing lockfiles and unresolved native metadata fail without publishing an SBOM', t => {
-  for (const file of ['app/package-lock.json', 'supporter-service/package-lock.json', 'app/src-tauri/Cargo.lock', 'cli/Cargo.lock']) {
+  for (const file of ['app/package-lock.json', 'app/src-tauri/Cargo.lock', 'cli/Cargo.lock']) {
     const { root, sbomPath, generate } = sourceSbomFixture(t);
     fs.unlinkSync(path.join(root, file));
     const result = generate();
@@ -439,7 +502,7 @@ test('bundle CLI records route costs and refuses missing or exceeded required ro
   };
   const dashboard = 'src/components/desktop/DesktopDashboard.tsx';
   const settings = 'src/components/desktop/dashboard/SettingsModal.tsx';
-  const media = 'src/components/desktop/dashboard/MediaPlayer.tsx';
+  const media = 'src/components/desktop/playback/UnifiedMediaPlayer.tsx';
   const pdf = 'src/components/desktop/dashboard/PdfViewer.tsx';
   const budget = JSON.parse(fs.readFileSync(path.join(scripts, '../app/bundle-budget.json'), 'utf8'));
   budget.routeJavaScriptBudgets = { [dashboard]: 310000 };
@@ -633,86 +696,6 @@ sqlite={version="=0.37.0",features=["bundled"]}
 });
 
 
-test('release preflight checks local inputs and exactly one read-only health request', async t => {
-  const http = require('node:http');
-  const { spawn } = require('node:child_process');
-  let health = { status: 'ok', price: '5.00', currency: 'USD', max_active_devices: 3, entitlement_public_key: 'public-fixture-key' };
-  const requests = [];
-  const server = http.createServer((req, res) => {
-    requests.push([req.method, req.url]);
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify(health));
-  });
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => server.close());
-  const root = path.resolve(scripts, '..');
-  const policies = fixture(t);
-  const baselines = ['npm-audit-allowlist.json', 'rust-advisory-baseline.json'];
-  const expiry = (name, days) => {
-    const expires = new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
-    fs.writeFileSync(path.join(policies, name), JSON.stringify({ expires }));
-  };
-  // Only this process tree uses the expiry check's positional policy directory.
-  // Run the shipped preflight and every validator unchanged against real local
-  // inputs. No clock override, replacement validator or release-policy edit.
-  const fixtureArgs = path.join(policies, 'policy-directory.cjs');
-  fs.writeFileSync(fixtureArgs, `if (process.argv[1] === ${JSON.stringify(path.join(scripts, 'check-baseline-expiry.cjs'))}) process.argv.push(__dirname);\n`);
-  const github = await require('./public-download-fixture.cjs').githubFixture(t, policies);
-  const nodeOptions = [process.env.NODE_OPTIONS, github.nodeOption, '--require=' + JSON.stringify(fixtureArgs)].filter(Boolean).join(' ');
-  let extraEnv = {};
-  const invoke = (...args) => new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [path.join(scripts, 'release-preflight.cjs'), '--allow-unreleased', ...args], { cwd: policies, env: { ...process.env, NODE_OPTIONS: nodeOptions, SUPPORTER_SERVICE_URL: '', TELEGRAM_DRIVE_SUPPORTER_SERVICE_URL: '', SUPPORTER_PUBLIC_KEY: '', TELEGRAM_DRIVE_SUPPORTER_PUBLIC_KEY: '', ...extraEnv } });
-    let stdout = '', stderr = '';
-    child.stdout.on('data', data => { stdout += data; });
-    child.stderr.on('data', data => { stderr += data; });
-    child.on('error', reject); child.on('close', status => resolve({ status, stdout, stderr }));
-  });
-  const url = `http://127.0.0.1:${server.address().port}`;
-  for (const name of baselines) expiry(name, 90);
-  for (const name of baselines) {
-    for (const days of [20, -2]) {
-      expiry(name, days);
-      const blocked = await invoke('--service-url', url);
-      assert.equal(blocked.status, 1);
-      assert.ok(blocked.stderr.includes(name), blocked.stderr);
-      assert.match(blocked.stderr, days > 0 ? /expires on/ : /expired on/);
-      assert.deepEqual(requests, []);
-    }
-    expiry(name, 90);
-  }
-  const healthy = await invoke('--service-url', url, '--public-key', 'public-fixture-key');
-  success(healthy); assert.match(healthy.stdout, /PASSED/); assert.deepEqual(requests, [['GET', '/health']]);
-  extraEnv = { SUPPORTER_PUBLIC_KEY: 'public-fixture-key', TELEGRAM_DRIVE_SUPPORTER_PUBLIC_KEY: 'different-build-key' };
-  const conflicting = await invoke('--service-url', url);
-  assert.notEqual(conflicting.status, 0); assert.match(conflicting.stderr, /conflicting/i);
-  extraEnv = {};
-  const skipped = await invoke('--skip-network');
-  assert.equal(skipped.status, 2); assert.match(skipped.stdout, /SKIPPED/); assert.doesNotMatch(skipped.stdout, /PASSED/);
-  const keyMismatch = await invoke('--service-url', url, '--public-key', 'other-key');
-  assert.notEqual(keyMismatch.status, 0); assert.match(keyMismatch.stderr, /public key/);
-  for (const mutation of [{ price: '6.00' }, { currency: 'EUR' }, { max_active_devices: 4 }]) {
-    const previous = health; health = { ...health, ...mutation };
-    assert.notEqual((await invoke('--service-url', url)).status, 0); health = previous;
-  }
-  const draft = fixture(t);
-  for (const name of ['app/package.json', 'app/package-lock.json', 'app/src-tauri/Cargo.toml',
-    'app/src-tauri/Cargo.lock', 'app/src-tauri/tauri.conf.json', 'scripts/release-preflight.cjs']) {
-    const destination = path.join(draft, name);
-    fs.mkdirSync(path.dirname(destination), { recursive: true });
-    fs.copyFileSync(path.join(root, name), destination);
-  }
-  fs.writeFileSync(path.join(draft, 'CHANGELOG.md'), '## [Unreleased]\n\nExplicit draft fixture.\n');
-  const strict = await new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [path.join(draft, 'scripts/release-preflight.cjs'), '--skip-network'], {
-      cwd: draft, env: { ...process.env, SUPPORTER_SERVICE_URL: '', TELEGRAM_DRIVE_SUPPORTER_SERVICE_URL: '',
-        SUPPORTER_PUBLIC_KEY: '', TELEGRAM_DRIVE_SUPPORTER_PUBLIC_KEY: '' }
-    });
-    let stderr = ''; child.stderr.on('data', data => { stderr += data; });
-    child.on('error', reject); child.on('close', status => resolve({ status, stderr }));
-  });
-  assert.notEqual(strict.status, 0); assert.match(strict.stderr, /changelog/);
-});
-
 test('desktop release tag policy keeps rehearsal releases off latest and validates version/changelog inputs', t => {
   const directory = fixture(t);
   const app = path.join(directory, 'app');
@@ -788,7 +771,7 @@ if(process.argv[2]==='exit')process.exit(3);
 if(process.argv[2]==='ready')fs.writeFileSync(path.join(root,'startup-ready.json'),JSON.stringify({process_id:process.pid,database_ready:true,app_data_ready:true,streaming_runtime_ready:true,app_data_dir:path.join(root,'data'),version:'4.0.0',run_token:process.env.TELEGRAM_DRIVE_STARTUP_SMOKE_TOKEN,profile_identifier:'com.cameronamer.telegramdrive.smoke.'+process.env.TELEGRAM_DRIVE_STARTUP_SMOKE_TOKEN,...Object.fromEntries(['app_data_dir','app_cache_dir','app_config_dir','app_local_data_dir'].map(name=>[name,path.join(root,name,'com.cameronamer.telegramdrive.smoke.'+process.env.TELEGRAM_DRIVE_STARTUP_SMOKE_TOKEN)]))}));
 setInterval(()=>{},1000);
 `);
-  const invoke = (mode, timeout = '2000') => new Promise((resolve, reject) => {
+  const invoke = (mode, timeout = process.platform === 'win32' ? '20000' : '2000') => new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [path.join(scripts, 'packaged-startup-smoke.cjs'), '--disposable-user', '--executable', process.execPath, '--args-json', JSON.stringify([application, mode]), '--timeout-ms', timeout]);
     let stdout = '', stderr = ''; child.stdout.on('data', data => { stdout += data; }); child.stderr.on('data', data => { stderr += data; });
     child.on('error', reject); child.on('close', status => resolve({status,stdout,stderr}));
@@ -805,12 +788,12 @@ test('RC packaging uses the plain application version for the exact upstream Deb
   const version = JSON.parse(policy.stdout).applicationVersion;
   const deb = path.join(directory, `Telegram.Drive_${version}_amd64.deb`); fs.writeFileSync(deb, 'fixture binary package');
   const rendered = path.join(directory, 'recipe');
-  const result = spawnSync('bash', [path.join(scripts, 'render-arch-pkgbuild.sh'), deb, version, rendered], {encoding:'utf8',timeout:15000}); success(result);
+  const result = spawnSync(bash, [path.join(scripts, 'render-arch-pkgbuild.sh'), bashPath(deb), version, bashPath(rendered)], {encoding:'utf8',timeout:15000}); success(result);
   const recipe = fs.readFileSync(path.join(rendered, 'PKGBUILD'), 'utf8');
   assert.match(recipe, /^pkgver=4\.0\.0$/m); assert.match(recipe, /Telegram\.Drive_4\.0\.0_amd64\.deb/);
   assert.doesNotMatch(recipe, /rc\.1/);
   assert.match(recipe, /^license=\('GPL-3\.0-only'\)$/m);
-  const inputs = spawnSync('bash', ['-c',
+  const inputs = spawnSync(bash, ['-c',
     'source ./PKGBUILD; for i in "${!source[@]}"; do printf "%s  %s\\n" "${sha256sums[i]}" "${source[i]}"; done',
   ], { cwd: rendered, encoding: 'utf8', timeout: 15000 });
   success(inputs);
@@ -961,7 +944,7 @@ test('Windows signing selects exactly one complete provider and keeps its creden
 
 
 test('SignPath release stages bind both signing requests to pinned artifact uploads in order (static workflow check)', () => {
-  const workflow = fs.readFileSync(path.join(scripts, '..', '.github', 'workflows', 'release.yml'), 'utf8');
+  const workflow = fs.readFileSync(path.join(scripts, '..', '.github', 'workflows', 'release.yml'), 'utf8').replace(/\r\n/g, '\n');
   const build = workflow.split(/^  build-tauri:\s*$/m)[1].split(/^  \S[^:]*:\s*$/m)[0];
   const steps = build.split(/^      - /m).slice(1);
   const submissions = steps.filter(step => /^\s*uses:\s*signpath\/github-action-submit-signing-request@/im.test(step));
@@ -1011,7 +994,7 @@ test('SignPath release stages bind both signing requests to pinned artifact uplo
 
 
 test('SignPath installer verification and updater metadata precede independent draft release attestation (static workflow check)', () => {
-  const workflow = fs.readFileSync(path.join(scripts, '..', '.github', 'workflows', 'release.yml'), 'utf8');
+  const workflow = fs.readFileSync(path.join(scripts, '..', '.github', 'workflows', 'release.yml'), 'utf8').replace(/\r\n/g, '\n');
   const job = name => workflow.split('\n  ' + name + ':\n')[1].split(/^  \S[^:]*:\s*$/m)[0];
   const build = job('build-tauri');
   const configStep = build.split(/^      - /m).find(step => step.includes('configure-platform-signing.cjs') && step.includes("runner.os == 'Windows'"));
@@ -1066,9 +1049,13 @@ test('final Windows updater verifies installer bytes and version before it repla
   fs.mkdirSync(path.join(cwd, 'app/src-tauri'), { recursive: true });
   fs.writeFileSync(path.join(cwd, 'app/package.json'), JSON.stringify({ version: '4.6.0' }));
   fs.writeFileSync(path.join(cwd, 'app/src-tauri/Cargo.toml'), '[package]\nname = "app"\nversion = "4.6.0"\n');
-  const configureKey = pubkey => fs.writeFileSync(path.join(cwd, 'app/src-tauri/tauri.conf.json'), JSON.stringify({
-    productName: 'Telegram Drive', version: '4.6.0', plugins: { updater: { pubkey } },
-  }));
+  const configureKey = pubkey => {
+    fs.writeFileSync(path.join(cwd, 'app/src-tauri/tauri.conf.json'), JSON.stringify({
+      productName: 'Telegram Drive', version: '4.6.0', plugins: {},
+    }));
+    fs.mkdirSync(path.join(cwd, 'dependency-policy'), { recursive: true });
+    fs.writeFileSync(path.join(cwd, 'dependency-policy/desktop-release-signing.json'), JSON.stringify({ publicKey: pubkey }));
+  };
   configureKey(publicKey);
   fs.writeFileSync(path.join(cwd, 'CHANGELOG.md'), '## [4.6.0]\n\nInstaller signing rehearsal.\n');
   const entry = name => ({ url: base + name, signature: 'fixture-platform-signature' });
@@ -1121,4 +1108,54 @@ test('final Windows updater verifies installer bytes and version before it repla
   assert.deepEqual(JSON.parse(fs.readFileSync(index, 'utf8')), {
     ...original, platforms: { ...unix, 'windows-x86_64': windows, 'windows-x86_64-nsis': windows },
   });
+});
+
+test('complete release finalization verifies all signed assets with the independent release key', t => {
+  const cwd = fixture(t), assets = path.join(cwd, 'assets');
+  const write = (name, bytes) => {
+    const file = path.join(cwd, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, bytes);
+  };
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+  const id = crypto.randomBytes(8);
+  const keyPacket = Buffer.concat([Buffer.from('Ed'), id, Buffer.from(publicKey.export({ format: 'jwk' }).x, 'base64url')]);
+  const key = Buffer.from('untrusted comment: fixture release key\n' + keyPacket.toString('base64') + '\n').toString('base64');
+  write('dependency-policy/desktop-release-signing.json', JSON.stringify({ publicKey: key }));
+  write('app/package.json', JSON.stringify({ version: '4.6.0' }));
+  write('app/src-tauri/Cargo.toml', '[package]\nname = "app"\nversion = "4.6.0"\n');
+  const config = JSON.parse(fs.readFileSync(path.join(scripts, '../app/src-tauri/tauri.conf.json'), 'utf8'));
+  assert.equal(config.plugins.updater, undefined);
+  assert.equal(config.bundle.createUpdaterArtifacts, false);
+  write('app/src-tauri/tauri.conf.json', JSON.stringify(config));
+  write('CHANGELOG.md', '## [4.6.0]\n\nRelease fixture.\n');
+  const signed = ['Telegram.Drive_4.6.0_x64-setup.exe', 'Telegram.Drive_4.6.0_amd64.AppImage',
+    'Telegram.Drive_4.6.0_amd64.deb', 'Telegram.Drive-4.6.0-1.x86_64.rpm',
+    'Telegram.Drive_aarch64.app.tar.gz', 'Telegram.Drive_x64.app.tar.gz'];
+  for (const name of signed) {
+    const bytes = Buffer.from('Synthetic final release bytes for ' + name);
+    const signature = crypto.sign(null, crypto.createHash('blake2b512').update(bytes).digest(), privateKey);
+    const packet = Buffer.concat([Buffer.from('ED'), id, signature]);
+    const comment = 'timestamp:1\tfile:' + name + '\tversion:4.6.0';
+    const global = crypto.sign(null, Buffer.concat([signature, Buffer.from(comment)]), privateKey);
+    const document = 'untrusted comment: fixture signature\n' + packet.toString('base64') +
+      '\ntrusted comment: ' + comment + '\n' + global.toString('base64') + '\n';
+    write('assets/' + name, bytes);
+    write('assets/' + name + '.sig', Buffer.from(document).toString('base64'));
+  }
+  for (const name of ['Telegram.Drive_4.6.0_aarch64.dmg', 'Telegram.Drive_4.6.0_x64.dmg', 'telegram-drive-bin-4.6.0-1-x86_64.pkg.tar.zst']) write('assets/' + name, 'synthetic package');
+  const bom = { bomFormat: 'CycloneDX', specVersion: '1.5', components: [], metadata: { properties: [{ name: 'telegram-drive:commit', value: 'fixture-commit' }] } };
+  for (const name of ['telegram-drive-source-sbom.cdx.json', 'telegram-drive-arch-runtime-sbom.cdx.json']) write('assets/' + name, JSON.stringify(bom));
+  write('assets/latest.json', JSON.stringify({ version: '4.6.0', platforms: {} }));
+  const invoke = name => spawnSync(process.execPath, [path.join(scripts, name), assets], {
+    cwd, encoding: 'utf8', timeout: 15000, env: { ...process.env, GITHUB_REPOSITORY: 'caamer20/Telegram-Drive', GITHUB_REF_NAME: 'v4.6.0-rc.1', GITHUB_SHA: 'fixture-commit' },
+  });
+  success(invoke('finalize-release-updater.cjs'));
+  success(invoke('verify-release-assets.cjs'));
+  const before = fs.readFileSync(path.join(assets, 'latest.json'));
+  assert.equal(Object.keys(JSON.parse(before).platforms).length, 10);
+  fs.appendFileSync(path.join(assets, signed[1]), 'tampered');
+  assert.notEqual(invoke('finalize-release-updater.cjs').status, 0);
+  assert.notEqual(invoke('verify-release-assets.cjs').status, 0);
+  assert.deepEqual(fs.readFileSync(path.join(assets, 'latest.json')), before);
 });

@@ -240,6 +240,7 @@ pub enum UploadError {
     /// The recorded progress does not belong to what is being uploaded now.
     /// It has been discarded; start again, with new keys if protected.
     Stale(String),
+    Cancelled,
     Failed(String),
 }
 
@@ -443,6 +444,19 @@ impl ResumableUpload {
             .await
     }
 
+    pub async fn resumed_bytes(&self, total_bytes: u64) -> Result<u64, String> {
+        Ok(self
+            .session()
+            .await?
+            .filter(|session| session.total_bytes == total_bytes)
+            .map(|session| {
+                (session.completed_parts.max(0) as u64)
+                    .saturating_mul(PART_BYTES as u64)
+                    .min(total_bytes)
+            })
+            .unwrap_or(0))
+    }
+
     async fn save(&self, session: &UploadSession) -> Result<(), String> {
         let mut session = session.clone();
         session.updated_at = crate::app_time::unix_seconds();
@@ -453,6 +467,7 @@ impl ResumableUpload {
     /// Send `stream`, which must start at the first byte of the upload, as the
     /// parts of one file. Parts an earlier attempt already delivered are read
     /// and checked but not sent again.
+    #[allow(dead_code)]
     pub(crate) async fn upload<S, R>(
         &self,
         sink: &S,
@@ -460,6 +475,23 @@ impl ResumableUpload {
         total_bytes: u64,
         remote_name: &str,
         checkpoint: Option<&ProtectedCheckpoint>,
+    ) -> Result<UploadedParts, UploadError>
+    where
+        S: PartSink,
+        R: AsyncRead + Unpin,
+    {
+        self.upload_cancellable(sink, stream, total_bytes, remote_name, checkpoint, None)
+            .await
+    }
+
+    pub(crate) async fn upload_cancellable<S, R>(
+        &self,
+        sink: &S,
+        stream: &mut R,
+        total_bytes: u64,
+        remote_name: &str,
+        checkpoint: Option<&ProtectedCheckpoint>,
+        mut cancel: Option<&mut tokio::sync::oneshot::Receiver<()>>,
     ) -> Result<UploadedParts, UploadError>
     where
         S: PartSink,
@@ -508,6 +540,11 @@ impl ResumableUpload {
         // What was sent before must be exactly what would be sent now.
         let mut sent = Sha256::new();
         for part in 0..resumed_parts {
+            if let Some(rx) = cancel.as_mut() {
+                if rx.try_recv().is_ok() {
+                    return Err(UploadError::Cancelled);
+                }
+            }
             let bytes = read_part(stream, part, total_parts, total_bytes)
                 .await
                 .map_err(UploadError::Failed)?;
@@ -532,8 +569,19 @@ impl ResumableUpload {
         let mut confirmed = BTreeSet::new();
         let mut last_checkpoint = Instant::now();
         let mut failure: Option<String> = None;
+        let mut cancelled = false;
         loop {
-            while failure.is_none() && in_flight.len() < WORKERS && next_part < total_parts {
+            while !cancelled
+                && failure.is_none()
+                && in_flight.len() < WORKERS
+                && next_part < total_parts
+            {
+                if let Some(rx) = cancel.as_mut() {
+                    if rx.try_recv().is_ok() {
+                        cancelled = true;
+                        break;
+                    }
+                }
                 match read_part(stream, next_part, total_parts, total_bytes).await {
                     Ok(bytes) => {
                         sent.update(&bytes);
@@ -551,8 +599,25 @@ impl ResumableUpload {
             }
             // After a failure the parts already on their way are still
             // awaited: whatever Telegram confirms does not need sending again.
-            let Some(outcome) = in_flight.next().await else {
+            let outcome = if cancelled {
                 break;
+            } else if let Some(rx) = cancel.as_mut() {
+                tokio::select! {
+                    biased;
+                    _ = &mut *rx => {
+                        cancelled = true;
+                        break;
+                    }
+                    next = in_flight.next() => match next {
+                        Some(outcome) => outcome,
+                        None => break,
+                    }
+                }
+            } else {
+                match in_flight.next().await {
+                    Some(outcome) => outcome,
+                    None => break,
+                }
             };
             match outcome {
                 Ok(part) => {
@@ -576,6 +641,9 @@ impl ResumableUpload {
         // The final state is kept even after the last part: if publishing the
         // message fails, the next attempt has nothing left to send.
         self.save(&session).await.map_err(UploadError::Failed)?;
+        if cancelled {
+            return Err(UploadError::Cancelled);
+        }
         if let Some(error) = failure {
             return Err(UploadError::Failed(error));
         }

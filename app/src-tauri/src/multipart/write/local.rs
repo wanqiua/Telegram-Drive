@@ -46,6 +46,13 @@ pub(crate) async fn required(
     Ok(split)
 }
 
+pub(crate) async fn existing(
+    request: &LocalUpload,
+    account: &AccountGuard,
+) -> Result<bool, String> {
+    journal::started(account, identity(request)?).await
+}
+
 fn exceeds_single_file(request: &LocalUpload, size: u64) -> Result<bool, String> {
     let mode = request
         .options

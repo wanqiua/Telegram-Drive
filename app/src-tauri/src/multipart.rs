@@ -20,7 +20,7 @@ pub(crate) use body::{stream_reassembled, StreamOptions};
 #[cfg(desktop)]
 mod write;
 #[cfg(desktop)]
-pub(crate) use write::{publish_manifest, required, trusted_publication, upload, Writer};
+pub(crate) use write::{existing, publish_manifest, required, trusted_publication, upload, Writer};
 #[cfg(desktop)]
 mod mutations;
 #[cfg(desktop)]

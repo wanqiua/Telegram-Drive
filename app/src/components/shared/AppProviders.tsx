@@ -7,11 +7,9 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ConfirmProvider } from '../../context/ConfirmContext';
 import { SettingsProvider } from '../../context/SettingsContext';
 import { MotionPolicyProvider } from '../../context/MotionContext';
-import { SupporterProvider } from '../../context/SupporterContext';
 import { SyncProvider } from '../../context/SyncContext';
 import { ThemeProvider } from '../../context/ThemeContext';
 import { UploadChoiceProvider } from '../../context/UploadChoiceContext';
-import { UpdateProvider } from '../../context/UpdateContext';
 import { EncryptionProvider } from '../../hooks/useEncryption';
 import { ErrorBoundary } from './ErrorBoundary';
 
@@ -55,21 +53,17 @@ export function AppProviders({ children }: AppProvidersProps) {
       <ThemeProvider>
         <SettingsProvider>
           <MotionPolicyProvider>
-            <SupporterProvider>
-              <AccountScope.Provider value={scope.store}>
-                <QueryClientProvider key={ownerId + '/' + scope.generation} client={scope.client}>
-                  <ConfirmProvider>
-                    <SyncProvider>
-                      <EncryptionProvider>
-                        <UploadChoiceProvider>
-                          <UpdateProvider>{children}</UpdateProvider>
-                        </UploadChoiceProvider>
-                      </EncryptionProvider>
-                    </SyncProvider>
-                  </ConfirmProvider>
-                </QueryClientProvider>
-              </AccountScope.Provider>
-            </SupporterProvider>
+            <AccountScope.Provider value={scope.store}>
+              <QueryClientProvider key={ownerId + '/' + scope.generation} client={scope.client}>
+                <ConfirmProvider>
+                  <SyncProvider>
+                    <EncryptionProvider>
+                      <UploadChoiceProvider>{children}</UploadChoiceProvider>
+                    </EncryptionProvider>
+                  </SyncProvider>
+                </ConfirmProvider>
+              </QueryClientProvider>
+            </AccountScope.Provider>
           </MotionPolicyProvider>
         </SettingsProvider>
       </ThemeProvider>

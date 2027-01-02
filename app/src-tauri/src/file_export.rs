@@ -2,7 +2,7 @@
 use crate::{
     commands::{
         download_destination::rename_without_replace,
-        fs::{create_private_partial_file, unwrap_slot_dek, PartialFileGuard},
+        fs::{create_private_partial_file, PartialFileGuard},
     },
     crypto::{
         envelope::{decrypt_reader::DecryptReader, CoreHeader, EnvelopeHeader},
@@ -10,6 +10,7 @@ use crate::{
         secret::SecretBytes,
         vault::FileVault,
     },
+    file_service::unwrap_slot_dek,
     workspace::{packs, store::Store, AccountGuard},
 };
 mod staging;

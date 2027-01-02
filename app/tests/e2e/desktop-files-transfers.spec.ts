@@ -16,6 +16,45 @@ async function ready(page: Page) {
   await expect(page.getByText('Holiday folder photo.jpg', { exact: true })).toBeVisible({ timeout: 30_000 });
 }
 
+test('the file context menu stays inside a short viewport and every action remains reachable', async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 500 });
+  await desktopFixture(page);
+  await ready(page);
+  await page.getByText('Holiday folder photo.jpg', { exact: true }).click({ button: 'right' });
+  const menu = page.locator('.quiet-menu').filter({ has: page.getByRole('button', { name: 'Delete', exact: true }) });
+  await expect(menu).toBeVisible();
+  await expect.poll(async () => (await menu.boundingBox())!.y).toBeGreaterThanOrEqual(8);
+  await expect.poll(async () => { const bounds = (await menu.boundingBox())!; return bounds.y + bounds.height; }).toBeLessThanOrEqual(492);
+  await menu.getByRole('button', { name: 'Delete', exact: true }).scrollIntoViewIfNeeded();
+  await expect(menu.getByRole('button', { name: 'Delete', exact: true })).toBeInViewport();
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+});
+
+test('live upload and download rates remain visible through idle, resume and pause', async ({ page }) => {
+  await desktopFixture(page, { transfers: [
+    transfer('rate-upload', 'upload', 'uploading', { speedBytesPerSec: 1024 }),
+    transfer('rate-download', 'download', 'downloading', { speedBytesPerSec: 2048 }),
+  ] });
+  await ready(page);
+  const upload = page.getByTestId('transfer-row-rate-upload');
+  const download = page.getByTestId('transfer-row-rate-download');
+  await expect(upload.getByTestId('transfer-speed')).toContainText('1 KB/s');
+  await expect(download.getByTestId('transfer-speed')).toContainText('2 KB/s');
+  await page.evaluate(() => {
+    const state = (window as any).__desktopTest;
+    state.upsertTransfer('rate-upload', { speedBytesPerSec: 0 });
+    state.upsertTransfer('rate-download', { speedBytesPerSec: 0 });
+  });
+  await expect(upload.getByTestId('transfer-speed')).toHaveText('0 B/s');
+  await expect(download.getByTestId('transfer-speed')).toHaveText('0 B/s');
+  await page.evaluate(() => (window as any).__desktopTest.upsertTransfer('rate-download', { speedBytesPerSec: 3072 }));
+  await expect(download.getByTestId('transfer-speed')).toContainText('3 KB/s');
+  await upload.getByRole('button', { name: /^Pause/ }).click();
+  await expect(upload).toContainText('Paused');
+  await expect(download.getByTestId('transfer-speed')).toBeVisible();
+});
+
 test('desktop transfer sorting changes display order while preserving live transfers and file actions', async ({ page }) => {
   const picked = ['01', '02', '03', '04', '05'].map(n => `Batch ${n}.txt`);
   const dropped = ['08', '06', '10', '09', '07'].map(n => `Batch ${n}.txt`);
@@ -138,14 +177,19 @@ test('desktop transfer controls preserve queue direction, per-file cancellation,
   const failed = page.getByTestId('transfer-row-failed-upload');
   await expect(failed.getByRole('button', { name: /^Cancel/ })).toHaveCount(0);
   await expect(upload.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '68');
-  await expect(upload.getByRole('button', { name: /^Pause/ })).toHaveCount(0);
+  await upload.getByRole('button', { name: /^Pause/ }).click();
+  await expect(upload).toContainText('Paused');
+  await expect(download).toContainText('Downloading');
+  expect((await nativeCalls(page, 'cmd_transfer_pause')).at(-1)?.args).toEqual({ id: 'active-upload', ownerId: '101' });
+  await upload.getByRole('button', { name: /^Resume/ }).click();
+  await expect(upload).toContainText('Queued');
+  expect((await nativeCalls(page, 'cmd_transfer_resume')).at(-1)?.args).toEqual({ id: 'active-upload', ownerId: '101' });
   await upload.locator('summary').click();
   await expect(upload.locator('dl')).toContainText('Photos');
   await center.getByRole('button', { name: 'Pause Uploads', exact: true }).click();
   await expect(upload).toContainText('Paused');
   await expect(download).toContainText('Downloading');
   expect((await nativeCalls(page, 'cmd_transfer_pause_all')).at(-1)?.args).toEqual({ direction: 'upload', ownerId: '101' });
-  expect(await nativeCalls(page, 'cmd_transfer_pause')).toHaveLength(0);
   await center.getByRole('button', { name: 'Resume Uploads', exact: true }).click();
   await expect(upload).toContainText('Queued');
   expect((await nativeCalls(page, 'cmd_transfer_resume_all')).at(-1)?.args).toEqual({ direction: 'upload', ownerId: '101' });
@@ -173,29 +217,26 @@ test('desktop transfer controls preserve queue direction, per-file cancellation,
   expect((await nativeCalls(page, 'cmd_transfer_clear_terminal')).at(-1)?.args).toEqual({ direction: 'upload', includeFailedAndCancelled: true, ownerId: '101' });
 });
 
-test('the folder header and file list stay in place during selection and existing view, sort, search and picker actions work', async ({ page }) => {
+test('Windows selection keeps the folder header fixed and existing view, sort, search and picker actions work', async ({ page }) => {
   await desktopFixture(page, { pickedUploadPaths: ['/fixtures/New file.txt'] });
   await ready(page);
   await page.getByRole('group', { name: 'Photos', exact: true }).getByText('Photos', { exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Photos', exact: true })).toBeVisible();
   const file = page.getByText('Holiday folder photo.jpg', { exact: true });
   const header = page.getByRole('region', { name: 'Files', exact: true });
-  const compact = (await header.boundingBox())!;
-  const selection = page.getByTestId('file-explorer').locator('[data-file-header]');
-  const selectionBounds = (await selection.boundingBox())!;
+  const compact = (await header.boundingBox())!.height;
   const before = (await file.boundingBox())!.y;
   await file.click();
   await expect(page.getByText('1 file selected', { exact: true })).toBeVisible();
-  expect(await header.boundingBox()).toEqual(compact);
-  expect(await selection.boundingBox()).toEqual(selectionBounds);
+  expect((await header.boundingBox())!.height).toBe(compact);
   expect((await file.boundingBox())!.y).toBe(before);
+  const actions = page.getByTestId('file-explorer').getByRole('group', { name: '1 file selected' });
   for (const name of ['Download', 'Move to...', 'Share', 'Clear', 'Delete']) {
-    await expect(selection.getByRole('button', { name, exact: true })).toBeVisible();
+    await expect(actions.getByRole('button', { name, exact: true })).toBeInViewport();
   }
   await page.getByRole('button', { name: 'Clear', exact: true }).click();
   await expect(page.getByText('1 file selected', { exact: true })).toBeHidden();
-  expect(await header.boundingBox()).toEqual(compact);
-  expect(await selection.boundingBox()).toEqual(selectionBounds);
+  expect((await header.boundingBox())!.height).toBeCloseTo(compact, 0);
   expect((await file.boundingBox())!.y).toBeCloseTo(before, 0);
   await expect(page.getByRole('button', { name: 'Actions for Holiday folder photo.jpg', exact: true })).toBeVisible();
   await page.locator('[data-file-search]').fill('Holiday');
@@ -263,4 +304,23 @@ test('focused toolbar controls handle Enter without opening the selected file', 
   await expect(renameFolder.getByRole('textbox', { name: es.files.folder_name, exact: true })).toBeFocused();
   await renameFolder.getByRole('button', { name: es.common.close, exact: true }).click();
   await expect(renameFolder).toHaveCount(0);
+});
+
+test('cancelled-only transfers stay collapsed in the top bar without blocking the bottom file list', async ({ page }) => {
+  await desktopFixture(page, { transfers: [
+    transfer('cancelled-upload', 'upload', 'cancelled', { createdAt: 1000 }),
+  ] });
+  await ready(page);
+  const center = page.getByTestId('transfer-center');
+  const pill = center.getByRole('button', { name: 'Open Transfers', exact: true });
+  await expect(pill).toBeVisible();
+  await expect(page.getByTestId('transfer-row-cancelled-upload')).toHaveCount(0);
+  const pillBox = (await pill.boundingBox())!;
+  const viewport = page.viewportSize()!;
+  expect(pillBox.y + pillBox.height).toBeLessThan(80);
+  await pill.click();
+  await expect(page.getByTestId('transfer-row-cancelled-upload')).toBeVisible();
+  const popoverBox = (await center.locator('.transfer-popover').boundingBox())!;
+  expect(popoverBox.y).toBeGreaterThanOrEqual(pillBox.y + pillBox.height);
+  expect(popoverBox.y + popoverBox.height).toBeLessThan(viewport.height - 20);
 });

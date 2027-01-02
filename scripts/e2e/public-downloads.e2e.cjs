@@ -11,11 +11,12 @@ const root = path.resolve(__dirname, '../..');
 async function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'public-downloads-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const policy = path.join(dir, 'dependency-policy');
+  fs.mkdirSync(policy, { recursive: true });
+  fs.writeFileSync(path.join(policy, 'desktop-release-signing.json'), JSON.stringify({ publicKey: 'fixture-release-public-key' }));
   const github = await githubFixture(t, dir);
   const env = {
     ...process.env, NODE_OPTIONS: [process.env.NODE_OPTIONS, github.nodeOption].filter(Boolean).join(' '),
-    SUPPORTER_SERVICE_URL: '', TELEGRAM_DRIVE_SUPPORTER_SERVICE_URL: '',
-    SUPPORTER_PUBLIC_KEY: '', TELEGRAM_DRIVE_SUPPORTER_PUBLIC_KEY: '',
   };
   const run = (command, ...args) => promisify(execFile)(process.execPath, [path.join(root, 'scripts', command), ...args],
     { cwd: dir, env, timeout: 30_000 });
@@ -24,7 +25,7 @@ async function fixture(t) {
 
 test('preflight verifies the stable desktop inventory separately from the held source, RC and Android APK', async t => {
   const { github, run } = await fixture(t);
-  const check = () => run('release-preflight.cjs', '--allow-unreleased', '--service-url', github.url);
+  const check = () => run('release-preflight.cjs', '--allow-unreleased');
   const healthy = await check();
   assert.match(healthy.stdout, /7 desktop downloads .*v4\.2\.1.*Androidv4\.1\.3/);
   assert.match(healthy.stdout, /PASSED/);

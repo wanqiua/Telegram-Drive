@@ -170,6 +170,55 @@ pub(crate) fn media(
         video_timestamp: None,
     }
 }
+
+pub(crate) async fn upload_thumbnail_and_build_media<T: Transport>(
+    video: &VideoUploadMetadata,
+    file: grammers_client::types::media::Uploaded,
+    transport: &T,
+    context: VideoUploadContext<'_>,
+    network: std::sync::Arc<crate::vpn_optimizer::NetworkConfig>,
+) -> Result<grammers_tl_types::types::InputMediaUploadedDocument, String> {
+    let VideoUploadContext {
+        account,
+        bandwidth,
+        cancel,
+    } = context;
+    account.validate()?;
+    let attempt = async {
+        validate_source(video).await?;
+        let bytes = &video.thumbnail;
+        let admitted = {
+            video
+                .reservation
+                .lock()
+                .map_err(|_| "Video upload admission is unavailable".to_string())?
+                .take()
+        };
+        let mut reservation = match admitted {
+            Some(hold) => hold,
+            None => crate::bandwidth::BandwidthReservation::upload(bandwidth, bytes.len() as u64)?,
+        };
+        let reader = crate::traffic::Reader::new(
+            std::io::Cursor::new(bytes.clone()),
+            crate::traffic::Traffic {
+                network,
+                account: account.clone(),
+                direction: crate::traffic::Direction::Upload,
+            },
+        );
+        let thumb = transport.upload_thumbnail(reader, bytes.len()).await?;
+        account.validate()?;
+        validate_source(video).await?;
+        reservation.commit();
+        Ok(media(video, file, thumb))
+    };
+    tokio::select! {
+        biased;
+        _ = cancel => Err("Transfer cancelled".into()),
+        result = async { loop { account.validate()?; tokio::time::sleep(std::time::Duration::from_millis(50)).await; } #[allow(unreachable_code)] Ok::<(), String>(()) } => { result?; unreachable!() },
+        result = attempt => result,
+    }
+}
 /// Only the Telegram boundary is replaceable. The application and native
 /// journeys share byte pacing, quota, account/cancellation and wire construction.
 pub(crate) type ThumbnailReader = crate::traffic::Reader<std::io::Cursor<Vec<u8>>>;

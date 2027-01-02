@@ -23,15 +23,14 @@ export function useFileOperations<Key extends string | number>(
     selectedIds: Key[],
     setSelectedIds: Dispatch<SetStateAction<Key[]>>,
     displayedFiles: TelegramFile[],
+    selectionKey: (file: TelegramFile) => Key,
     queueBulkDownload?: (files: TelegramFile[], folderId: number | null) => void,
     ownerId: string | null = null,
-    getSelectionKey?: (file: TelegramFile) => Key,
 ) {
     const queryClient = useQueryClient();
     const { confirm, promptSecret } = useConfirm();
     const { t } = useTranslation();
     const capture = useActionScope(ownerId);
-    const selectionKey = useCallback((file: TelegramFile) => getSelectionKey ? getSelectionKey(file) : file.id, [getSelectionKey]);
 
     // Callbacks read current selection data without being recreated for every click.
     const selectedIdsRef = useRef(selectedIds);
@@ -95,7 +94,7 @@ export function useFileOperations<Key extends string | number>(
         }) || !isCurrent()) return;
         let success = 0;
         let fail = 0;
-        const deleted = new Set<string | number>();
+        const deleted = new Set<Key>();
         const deletedByFolder = new Map<number | null, number[]>();
         for (const target of targets) {
             if (!isCurrent()) return;
@@ -216,7 +215,7 @@ export function useFileOperations<Key extends string | number>(
     }, [activeFolderId, capture, confirm, ownerId, promptSecret, queryClient, selectionKey, setSelectedIds, t]);
 
     const handleBulkDownload = useCallback(async () => {
-        const keys = new Set<string | number>(selectedIdsRef.current);
+        const keys = new Set(selectedIdsRef.current);
         if (keys.size === 0) return;
         const targetFiles = displayedFilesRef.current.filter(file => keys.has(selectionKey(file)));
         if (targetFiles.length === 0) return;
@@ -261,7 +260,7 @@ export function useFileOperations<Key extends string | number>(
     }, [activeFolderId, setSelectedIds, queueBulkDownload, selectionKey, t]);
 
     const handleBulkMove = useCallback(async (targetFolderId: number | null, onSuccess?: () => void) => {
-        const keys = new Set<string | number>(selectedIdsRef.current);
+        const keys = new Set(selectedIdsRef.current);
         const files = displayedFilesRef.current.filter(file => keys.has(selectionKey(file)));
         if (files.length !== keys.size) return;
         await handleMoveFiles(files, targetFolderId, () => { setSelectedIds([]); onSuccess?.(); });

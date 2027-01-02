@@ -44,7 +44,12 @@ test('final release inventory verifies every signed updater target and rejects a
   const crypto=require('node:crypto');const f=fixture(t);const assets=path.join(f.directory,'assets');fs.mkdirSync(assets);
   const keys=crypto.generateKeyPairSync('ed25519');const raw=Buffer.from(keys.publicKey.export({format:'jwk'}).x,'base64url');const id=Buffer.from('0102030405060708','hex');
   const pubkey=Buffer.from('untrusted comment: fixture\n'+Buffer.concat([Buffer.from('Ed'),id,raw]).toString('base64')+'\n').toString('base64');
-  const config=path.join(f.directory,'app/src-tauri/tauri.conf.json');fs.writeFileSync(config,JSON.stringify({version:'4.6.0',plugins:{updater:{pubkey}}}));
+  // Release verification reads its public key independently of the retired
+  // runtime updater. Keep this synthetic key in the same required policy input.
+  fs.mkdirSync(path.join(f.directory,'dependency-policy'));
+  const signingPolicy=path.join(f.directory,'dependency-policy/desktop-release-signing.json');
+  const policy=JSON.stringify({publicKey:pubkey});
+  fs.writeFileSync(signingPolicy,policy);
   const version='4.6.0',tag='v4.6.0-rc.1';
   const files=[`Telegram.Drive_${version}_x64-setup.exe`,`Telegram.Drive_${version}_aarch64.dmg`,`Telegram.Drive_${version}_x64.dmg`,`Telegram.Drive_${version}_amd64.AppImage`,`Telegram.Drive_${version}_amd64.deb`,`Telegram.Drive-${version}-1.x86_64.rpm`,`telegram-drive-bin-${version}-1-x86_64.pkg.tar.zst`,'Telegram.Drive_aarch64.app.tar.gz','Telegram.Drive_x64.app.tar.gz'];
   const signed=files.filter(name=>!name.endsWith('.dmg')&&!name.endsWith('.zst'));
@@ -62,6 +67,12 @@ test('final release inventory verifies every signed updater target and rejects a
   for(const name of ['telegram-drive-source-sbom.cdx.json','telegram-drive-arch-runtime-sbom.cdx.json'])fs.writeFileSync(path.join(assets,name),JSON.stringify({bomFormat:'CycloneDX',specVersion:'1.5',components:[],metadata:{properties:[{name:'telegram-drive:commit',value:f.sha}]}}));
   const verify=()=>spawnSync(process.execPath,[path.join(root,'scripts/verify-release-assets.cjs'),assets],{cwd:f.directory,env:{...f.env,GITHUB_REF_NAME:tag},encoding:'utf8'});
   let result=verify();assert.equal(result.status,0,result.stderr);
+  fs.unlinkSync(signingPolicy);result=verify();assert.equal(result.status,1,result.stdout);assert.match(result.stderr,/desktop-release-signing\.json/);
+  fs.writeFileSync(signingPolicy,JSON.stringify({publicKey:''}));result=verify();assert.equal(result.status,1,result.stdout);assert.match(result.stderr,/public signing key/);
+  const unrelated=Buffer.from(crypto.generateKeyPairSync('ed25519').publicKey.export({format:'jwk'}).x,'base64url');
+  const wrongKey=Buffer.from('untrusted comment: fixture\n'+Buffer.concat([Buffer.from('Ed'),id,unrelated]).toString('base64')+'\n').toString('base64');
+  fs.writeFileSync(signingPolicy,JSON.stringify({publicKey:wrongKey}));result=verify();assert.equal(result.status,1,result.stdout);
+  fs.writeFileSync(signingPolicy,policy);assert.equal(verify().status,0);
   manifest.platforms={};fs.writeFileSync(index,JSON.stringify(manifest));
   const rebuilt=spawnSync(process.execPath,[path.join(root,'scripts/finalize-release-updater.cjs'),assets],{cwd:f.directory,env:{...f.env,GITHUB_REF_NAME:tag},encoding:'utf8'});assert.equal(rebuilt.status,0,rebuilt.stderr);
   const rebuiltManifest=JSON.parse(fs.readFileSync(index));assert.deepEqual(rebuiltManifest.platforms,Object.fromEntries(Object.entries(aliases).map(([key,name])=>[key,{url:'https://github.com/caamer20/Telegram-Drive/releases/download/'+tag+'/'+name,signature:fs.readFileSync(path.join(assets,name+'.sig'),'utf8')}])));

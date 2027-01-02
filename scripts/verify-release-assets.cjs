@@ -5,6 +5,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { verify } = require('./release-tag-policy.cjs');
 const { verifyInstaller } = require('./finalize-windows-updater.cjs');
+const { releasePublicKey } = require('./release-signing.cjs');
 function requireTrue(value, message) { if (!value) throw new Error(message); }
 async function sha256(file) {
   const digest = crypto.createHash('sha256');
@@ -42,14 +43,14 @@ async function main() {
     requireTrue(info.isFile() && info.size > 0, 'Release asset must be a nonempty regular file.');
   }
   function readSmall(name) { const file = path.join(directory, name); requireTrue(fs.statSync(file).size <= 1024 * 1024, 'Unexpected metadata size.'); return fs.readFileSync(file, 'utf8'); }
-  const config = JSON.parse(fs.readFileSync('app/src-tauri/tauri.conf.json', 'utf8'));
+  const publicKey = releasePublicKey();
   const manifest = JSON.parse(readSmall('latest.json'));
   requireTrue(manifest.version === version && manifest.platforms && JSON.stringify(Object.keys(manifest.platforms).sort()) === JSON.stringify(Object.keys(aliases).sort()), 'Updater version or target inventory is incomplete.');
   for (const name of signed) {
     const signature = readSmall(name + '.sig');
     const labels = [name.replace(/^Telegram\.Drive/, 'Telegram Drive')];
     if (name.endsWith('.app.tar.gz')) labels.push('Telegram Drive.app.tar.gz');
-    await verifyInstaller(path.join(directory, name), config.plugins.updater.pubkey, signature, version, labels);
+    await verifyInstaller(path.join(directory, name), publicKey, signature, version, labels);
   }
   for (const [platform, name] of Object.entries(aliases)) {
     const entry = manifest.platforms[platform];

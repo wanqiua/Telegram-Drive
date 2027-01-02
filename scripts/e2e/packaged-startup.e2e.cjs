@@ -136,6 +136,13 @@ test('Windows portable smoke accepts a filesystem alias of the exact adjacent pr
     assert.match(result.stdout, /Startup readiness passed/);
   });
 
+test('Windows portable smoke checks the adjacent cache path before the first preview creates it',
+  { skip: process.platform !== 'win32' }, t => {
+    const result = portablePathJourney(t, 'portable-cold');
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /Startup readiness passed/);
+  });
+
 test('Windows portable smoke rejects a different profile reached through an alias',
   { skip: process.platform !== 'win32' }, t => {
     const result = portablePathJourney(t, 'portable-foreign');

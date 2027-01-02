@@ -100,7 +100,7 @@ async function openCleanup(page: Page, distinct = false) {
     await expect(page.getByRole('heading', { name: 'Review and clean up' })).toBeVisible();
 }
 
-test('verified duplicates retain the review, recovery period and original-file restore flow', async ({ page }) => {
+test('verified duplicates retain the review, recovery period and original-file restore flow', { tag: '@dev-fixture' }, async ({ page }) => {
     await openCleanup(page);
     await expect(page.getByText('Verified match (SHA-256)', { exact: true }).first()).toBeVisible();
     await expect(page.getByText('Possible duplicates', { exact: true }).first()).toBeVisible();
@@ -130,7 +130,7 @@ test('verified duplicates retain the review, recovery period and original-file r
     ]);
 });
 
-test('distinct content stays out of Cleanup even if names and sizes coincide', async ({ page }) => {
+test('distinct content stays out of Cleanup even if names and sizes coincide', { tag: '@dev-fixture' }, async ({ page }) => {
     await openCleanup(page, true);
     await expect(page.getByText('No matching files in your scanned library.')).toBeVisible();
     await expect(page.getByRole('checkbox')).toHaveCount(0);

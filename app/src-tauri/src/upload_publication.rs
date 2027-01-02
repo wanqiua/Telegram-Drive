@@ -30,6 +30,21 @@ impl PublicationProof {
 
 tokio::task_local! {
     static PUBLICATION_PROOF: RefCell<Option<PublicationProof>>;
+    static MEDIA_SUBMITTED: Cell<bool>;
+}
+
+pub(crate) async fn capture_submission<F: Future>(work: F) -> (F::Output, bool) {
+    MEDIA_SUBMITTED
+        .scope(Cell::new(false), async {
+            let result = work.await;
+            let submitted = MEDIA_SUBMITTED.with(Cell::get);
+            (result, submitted)
+        })
+        .await
+}
+#[cfg(feature = "native-e2e")]
+pub(crate) fn native_media_submitted() {
+    let _ = MEDIA_SUBMITTED.try_with(|value| value.set(true));
 }
 
 pub(crate) async fn capture_proof<F: Future>(work: F) -> (F::Output, Option<PublicationProof>) {
@@ -290,6 +305,7 @@ where
         allow_paid_stars: None,
         suggested_post: None,
     };
+    let _ = MEDIA_SUBMITTED.try_with(|value| value.set(true));
     let response = invoke(request).await.map_err(|error| {
         if error.contains("RANDOM_ID_DUPLICATE") {
             "Telegram is still confirming this upload. Retry the same transfer.".to_owned()
@@ -390,4 +406,205 @@ fn receipt_id(updates: &[tl::enums::Update], random_id: i64) -> Result<i32, Stri
     receipt.ok_or_else(|| {
         "Telegram did not confirm this upload's message ID. Retry the same transfer.".into()
     })
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct UploadedDocumentRef {
+    pub id: i64,
+    pub access_hash: i64,
+    pub file_reference: Vec<u8>,
+    pub size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filename: Option<String>,
+}
+
+fn document_filename(document: &tl::types::Document) -> Option<String> {
+    document
+        .attributes
+        .iter()
+        .find_map(|attribute| match attribute {
+            tl::enums::DocumentAttribute::Filename(filename) if !filename.file_name.is_empty() => {
+                Some(filename.file_name.clone())
+            }
+            _ => None,
+        })
+}
+
+pub(crate) fn input_media_from_document_ref(doc: &UploadedDocumentRef) -> tl::enums::InputMedia {
+    tl::enums::InputMedia::Document(tl::types::InputMediaDocument {
+        spoiler: false,
+        id: tl::enums::InputDocument::Document(tl::types::InputDocument {
+            id: doc.id,
+            access_hash: doc.access_hash,
+            file_reference: doc.file_reference.clone(),
+        }),
+        video_cover: None,
+        video_timestamp: None,
+        ttl_seconds: None,
+        query: None,
+    })
+}
+
+pub(crate) fn document_ref_from_message(
+    message: &grammers_client::types::Message,
+) -> Option<UploadedDocumentRef> {
+    let tl::enums::Message::Message(raw) = &message.raw else {
+        return None;
+    };
+    let Some(tl::enums::MessageMedia::Document(media)) = raw.media.as_ref() else {
+        return None;
+    };
+    let Some(tl::enums::Document::Document(doc)) = media.document.as_ref() else {
+        return None;
+    };
+    let size = u64::try_from(doc.size).ok()?;
+    Some(UploadedDocumentRef {
+        id: doc.id,
+        access_hash: doc.access_hash,
+        file_reference: doc.file_reference.clone(),
+        size,
+        filename: document_filename(doc),
+    })
+}
+
+pub(crate) async fn upload_media(
+    client: &Client,
+    peer: &Peer,
+    media: tl::types::InputMediaUploadedDocument,
+) -> Result<UploadedDocumentRef, String> {
+    #[cfg(feature = "native-e2e")]
+    let controlled = crate::native_e2e::split_remote::upload_media(&media);
+    #[cfg(not(feature = "native-e2e"))]
+    let controlled: Option<Result<tl::enums::MessageMedia, String>> = None;
+    let uploaded = if let Some(uploaded) = controlled {
+        uploaded?
+    } else {
+        client
+            .invoke(&tl::functions::messages::UploadMedia {
+                business_connection_id: None,
+                peer: PeerRef::from(peer).into(),
+                media: media.into(),
+            })
+            .await
+            .map_err(crate::commands::utils::map_error)?
+    };
+    let tl::enums::MessageMedia::Document(media_doc) = uploaded else {
+        return Err("Telegram did not return a document reference for uploaded media".into());
+    };
+    let Some(tl::enums::Document::Document(doc)) = media_doc.document else {
+        return Err("Telegram returned an empty document reference for uploaded media".into());
+    };
+    let size = u64::try_from(doc.size)
+        .map_err(|_| "Telegram returned an invalid uploaded document size".to_string())?;
+    let filename = document_filename(&doc);
+    Ok(UploadedDocumentRef {
+        id: doc.id,
+        access_hash: doc.access_hash,
+        file_reference: doc.file_reference,
+        size,
+        filename,
+    })
+}
+
+pub(crate) async fn send_multi_media(
+    client: &Client,
+    peer: &Peer,
+    items: Vec<(i64, tl::enums::InputMedia, String)>,
+) -> Result<Vec<i32>, String> {
+    #[cfg(feature = "native-e2e")]
+    if let Some(result) = crate::native_e2e::split_remote::publish(&items) {
+        return result;
+    }
+    if items.is_empty() {
+        return Err("Cannot send an empty media group".into());
+    }
+    let input_peer: tl::enums::InputPeer = PeerRef::from(peer).into();
+    let destination = PeerRef::from(&input_peer).id;
+    let random_ids: Vec<i64> = items.iter().map(|(random_id, _, _)| *random_id).collect();
+    let multi_media: Vec<tl::enums::InputSingleMedia> = items
+        .into_iter()
+        .map(|(random_id, media, caption)| {
+            tl::enums::InputSingleMedia::Media(tl::types::InputSingleMedia {
+                media,
+                random_id,
+                message: caption,
+                entities: None,
+            })
+        })
+        .collect();
+    let request = tl::functions::messages::SendMultiMedia {
+        silent: false,
+        background: false,
+        clear_draft: false,
+        noforwards: false,
+        update_stickersets_order: false,
+        invert_media: false,
+        allow_paid_floodskip: false,
+        peer: input_peer,
+        reply_to: None,
+        multi_media,
+        schedule_date: None,
+        send_as: None,
+        quick_reply_shortcut: None,
+        effect: None,
+        allow_paid_stars: None,
+    };
+    let _ = MEDIA_SUBMITTED.try_with(|value| value.set(true));
+    let response = client
+        .invoke(&request)
+        .await
+        .map_err(crate::commands::utils::map_error)
+        .map_err(|error| {
+            if error.contains("RANDOM_ID_DUPLICATE") {
+                "Telegram is still confirming this upload. Retry the same transfer.".to_owned()
+            } else {
+                error
+            }
+        })?;
+    let updates = match response {
+        tl::enums::Updates::Updates(reply) => reply.updates,
+        tl::enums::Updates::Combined(reply) => reply.updates,
+        tl::enums::Updates::UpdateShort(reply) => vec![reply.update],
+        _ => Vec::new(),
+    };
+    let mut result_ids = Vec::with_capacity(random_ids.len());
+    for random_id in random_ids {
+        let mut id = receipt_id(&updates, random_id)?;
+        let scheduled = updates.iter().any(|u| match u {
+            tl::enums::Update::NewScheduledMessage(update) => match &update.message {
+                tl::enums::Message::Message(message) => {
+                    message.id == id && PeerId::from(&message.peer_id) == destination
+                }
+                _ => false,
+            },
+            _ => false,
+        });
+        if scheduled {
+            let mut delivered = None;
+            for update in &updates {
+                if let tl::enums::Update::DeleteScheduledMessages(delivery) = update {
+                    if let Some(final_id) =
+                        crate::scheduled_publication::delivery_id(delivery, destination, id)
+                    {
+                        delivered = Some(final_id);
+                        break;
+                    }
+                }
+            }
+            if let Some(final_id) = delivered {
+                id = final_id;
+            } else {
+                #[cfg(desktop)]
+                if crate::scheduled_publication::strict() {
+                    id = Box::pin(crate::scheduled_publication::wait_for_delivery(
+                        destination,
+                        id,
+                    ))
+                    .await?;
+                }
+            }
+        }
+        result_ids.push(id);
+    }
+    Ok(result_ids)
 }

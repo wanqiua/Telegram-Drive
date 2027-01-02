@@ -4,6 +4,7 @@ const ACTIVE_UPLOAD_STATUSES = new Set<QueueItem['status']>([
   'pending',
   'paused',
   'waiting_for_network',
+  'cooldown',
   'uploading',
   'downloading',
   'encrypting',
@@ -41,7 +42,7 @@ export function restoreUploadQueue(saved: QueueItem[], retainFailedItems = false
 }
 
 function restoredUploadStatus(item: QueueItem): QueueItem['status'] {
-  if (['paused', 'waiting_for_network', 'error'].includes(item.status)) return item.status;
+  if (['paused', 'waiting_for_network', 'cooldown', 'error'].includes(item.status)) return item.status;
   if (item.protection?.mode === 'passphrase' || item.protection?.mode === 'vault_and_passphrase') {
     return 'waiting_for_unlock';
   }
@@ -53,14 +54,14 @@ export function serializeUploadQueue(queue: QueueItem[], retainFailedItems = fal
     .filter(item => ACTIVE_UPLOAD_STATUSES.has(item.status) && (retainFailedItems || item.status !== 'error'))
     .map(item => ({
       ...withoutUploadPromptToken(item),
-      status: ['waiting_for_unlock', 'waiting_for_network', 'paused', 'error'].includes(item.status)
+      status: ['waiting_for_unlock', 'waiting_for_network', 'cooldown', 'paused', 'error'].includes(item.status)
         ? item.status
         : 'pending',
     }));
 }
 
 function sanitizeDownloadItem(item: DownloadItem): DownloadItem {
-  const preserveStatus = ['waiting_for_unlock', 'waiting_for_network', 'paused', 'error'].includes(item.status);
+  const preserveStatus = ['waiting_for_unlock', 'waiting_for_network', 'cooldown', 'paused', 'error'].includes(item.status);
   return {
     ...item,
     status: preserveStatus ? item.status : 'pending',

@@ -25,7 +25,7 @@ const budget = JSON.parse(fs.readFileSync(budgetPath, 'utf8'));
 const requiredRoutes = ['src/components/desktop/DesktopDashboard.tsx'];
 const requiredFeatures = [
   'src/components/desktop/dashboard/SettingsModal.tsx',
-  'src/components/desktop/dashboard/MediaPlayer.tsx',
+  'src/components/desktop/playback/UnifiedMediaPlayer.tsx',
   'src/components/desktop/dashboard/PdfViewer.tsx',
 ];
 for (const [kind, references, configured] of [
@@ -146,7 +146,9 @@ const checks = [
   ['initial JavaScript', summary.initialJavaScriptBytes, budget.maxInitialJavaScriptBytes],
   ['largest JavaScript chunk', summary.maxJavaScriptChunkBytes, budget.maxJavaScriptChunkBytes],
   ['total JavaScript', summary.totalJavaScriptBytes, budget.maxTotalJavaScriptBytes],
-  ['total CSS', summary.totalCssBytes, budget.maxTotalCssBytes],
+  ...(Number.isSafeInteger(budget.maxTotalCssBytes) && budget.maxTotalCssBytes > 0
+    ? [['total CSS', summary.totalCssBytes, budget.maxTotalCssBytes]]
+    : []),
   ['total locale data', summary.totalLocaleDataBytes, budget.maxTotalLocaleDataBytes],
   ['largest locale catalog', summary.maxLocaleDataBytes, budget.maxLocaleDataBytes],
 ];

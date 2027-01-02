@@ -40,6 +40,22 @@ struct Binding {
 }
 static BINDINGS: LazyLock<Mutex<HashMap<PathBuf, Binding>>> = LazyLock::new(Mutex::default);
 
+#[cfg(feature = "native-e2e")]
+static PROFILE_FALLBACK_READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(feature = "native-e2e")]
+pub(crate) fn test_profile_binding_counts(root: &Path) -> (u64, bool) {
+    let bound = BINDINGS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .get(root)
+        .is_some_and(|binding| binding.saved.is_some());
+    (
+        PROFILE_FALLBACK_READS.load(std::sync::atomic::Ordering::SeqCst),
+        bound,
+    )
+}
+
 fn owner_ok(owner: i64) -> Result<(), String> {
     if (1..=0xffffffffff).contains(&owner) {
         Ok(())
@@ -291,7 +307,11 @@ fn saved(root: &Path) -> Result<ProfileStore, String> {
         .and_then(|b| b.saved.clone());
     match cached {
         Some(s) => Ok(s),
-        None => ProfileStore::load(root),
+        None => {
+            #[cfg(feature = "native-e2e")]
+            PROFILE_FALLBACK_READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            ProfileStore::load(root)
+        }
     }
 }
 

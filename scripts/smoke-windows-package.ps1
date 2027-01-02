@@ -13,7 +13,9 @@ foreach ($installer in $installers) {
   $inspectionRoot = Join-Path $env:TEMP ('telegram-drive-dependency-smoke-' + [guid]::NewGuid().ToString('N'))
   try {
     New-Item -ItemType Directory -Path $inspectionRoot | Out-Null
-    & $sevenZip x -y "-o$inspectionRoot" '-ir!vc_redist.x64.exe' "-ir!$webviewInstaller" -- $installer.FullName | Out-Host
+    $filters = @('-ir!vc_redist.x64.exe', "-ir!$webviewInstaller")
+    if ($OfflineDependencies) { $filters = @() }
+    & $sevenZip x -y "-o$inspectionRoot" @filters -- $installer.FullName | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'Could not extract the packaged Windows dependencies.' }
     foreach ($name in @('vc_redist.x64.exe', $webviewInstaller)) {
       $files = @(Get-ChildItem -LiteralPath $inspectionRoot -Filter $name -Recurse -File)
@@ -22,6 +24,10 @@ foreach ($installer in $installers) {
       if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '\ACN=Microsoft Corporation(?:,|\z)') {
         throw "The packaged $name lacks a valid Microsoft signature."
       }
+    }
+    if ($OfflineDependencies) {
+      & node (Join-Path $PSScriptRoot 'verify-fork-package.cjs') (Join-Path $inspectionRoot 'app.exe') installer
+      if ($LASTEXITCODE -ne 0) { throw 'Windows installer content verification failed.' }
     }
     Write-Host "Verified embedded Microsoft runtime installers in $($installer.Name)."
   } finally {
@@ -39,7 +45,7 @@ foreach ($installer in $installers) {
     $installation = Start-Process -FilePath $installer.FullName -ArgumentList @('/S', "/D=$installRoot") -PassThru
     if (-not $installation.WaitForExit(120000)) { Stop-Process -Id $installation.Id -Force; throw 'Installer smoke timed out.' }
     if ($installation.ExitCode -ne 0) { throw "Installer failed: $($installation.ExitCode)" }
-    $applications = @(Get-ChildItem -Path $installRoot -Filter '*.exe' -File | Where-Object { $_.Name -notmatch 'uninstall|vc_redist' })
+    $applications = @(Get-ChildItem -Path $installRoot -Filter '*.exe' -File | Where-Object { $_.Name -notmatch 'uninstall|vc_redist|^(ffmpeg|ffprobe)\.exe$' })
     if ($applications.Count -ne 1) { throw "Expected one installed application, found $($applications.Count)" }
     if ($env:WINDOWS_SIGNING_PROVIDER -eq 'signpath') {
       $signedDir = Join-Path $env:RUNNER_TEMP 'signpath-signed-app'

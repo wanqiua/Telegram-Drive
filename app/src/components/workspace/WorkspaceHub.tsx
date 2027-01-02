@@ -9,6 +9,7 @@ import { savedSearchFolder, type WorkspaceFile, type SavedSearch } from '../../s
 import type { TelegramFile, TelegramFolder } from '../../types';
 import { isImageFile, isVideoFile, isMediaFile } from '../../utils';
 import { CollectionsPanel } from './CollectionsPanel';
+import { TagPanel } from './TagPanel';
 import { MediaTimeline, WorkspaceThumbnail } from './MediaTimeline';
 import { PhotoSlideshow } from './PhotoSlideshow';
 import { mutatePlayback, toPlaybackFile } from '../../services/playbackHistory';
@@ -21,9 +22,9 @@ const ActivityPanel = lazy(() => import('./ActivityPanel').then(module => ({ def
 const control = 'min-h-11 rounded-xl border border-telegram-border bg-telegram-surface px-3 text-sm';
 
 export type WorkspaceHubTab = 'library' | 'timeline' | 'watch' | 'offline' | 'cleanup' | 'activity' | 'storage';
-interface WorkspaceHubProps { folders: TelegramFolder[]; initialKeys?: string[]; initialTab?: WorkspaceHubTab; initialQuery?: string; onClose: () => void; onOpen: (file: TelegramFile, orderedFiles?: TelegramFile[], localPath?: string) => void; onFolder: (id: number | null) => void }
+interface WorkspaceHubProps { folders: TelegramFolder[]; initialKeys?: string[]; initialTab?: WorkspaceHubTab; initialQuery?: string; initialTag?: string; onClose: () => void; onOpen: (file: TelegramFile, orderedFiles?: TelegramFile[], localPath?: string) => void; onFolder: (id: number | null) => void }
 
-export function WorkspaceHub({ folders, initialKeys = [], initialTab = 'library', initialQuery = '', onClose, onOpen, onFolder }: WorkspaceHubProps) {
+export function WorkspaceHub({ folders, initialKeys = [], initialTab = 'library', initialQuery = '', initialTag, onClose, onOpen, onFolder }: WorkspaceHubProps) {
     const { t } = useTranslation();
     const workspace = useWorkspace();
     const [tab, setTab] = useState<WorkspaceHubTab>(initialTab);
@@ -31,7 +32,8 @@ export function WorkspaceHub({ folders, initialKeys = [], initialTab = 'library'
     const [query, setQuery] = useState(initialQuery);
     const [filters, setFilters] = useState<FileSearchFilters>({ ...DEFAULT_SEARCH_FILTERS, scope: 'all' });
     const [folder, setFolder] = useState<number | null | 'all'>('all');
-    const [tagFilters, setTagFilters] = useState<string[]>([]);
+    const [tagFilters, setTagFilters] = useState<string[]>(initialTag ? [initialTag] : []);
+    const [tagAny, setTagAny] = useState(false);
     const [favoritesOnly, setFavoritesOnly] = useState(false);
     const [selected, setSelected] = useState<Set<string>>(() => new Set(initialKeys));
     const [targetCollection, setTargetCollection] = useState('');
@@ -46,10 +48,11 @@ export function WorkspaceHub({ folders, initialKeys = [], initialTab = 'library'
     const owner = workspace.ownerId;
     const currentOwner=useRef(owner);currentOwner.current=owner;
     const data = workspace.data?.ownerId === owner ? workspace.data : undefined;
-    const searching = Boolean(query.trim() || collection || tagFilters.length || favoritesOnly || folder !== 'all' || filters.type !== 'all' || filters.size !== 'any' || filters.date !== 'any' || filters.protection && filters.protection !== 'any');
-    const localSearch = useLocalFileSearch({ ...filters, query, collectionId: collection, tags: tagFilters, favoritesOnly, folderKey: folder === 'all' ? null : folder === null ? 'saved' : String(folder) }, owner, searching, data);
+    const searching = Boolean(query.trim() || collection || favoritesOnly || folder !== 'all' || filters.type !== 'all' || filters.size !== 'any' || filters.date !== 'any' || filters.protection && filters.protection !== 'any');
+    const localSearch = useLocalFileSearch({ ...filters, query, collectionId: collection, tags: [], favoritesOnly, folderKey: folder === 'all' ? null : folder === null ? 'saved' : String(folder) }, owner, searching, data);
     const files = useMemo(() => (searching ? localSearch.results : data?.files || [])
-        .filter(file => tab !== 'timeline' || isImageFile(file.name) || isVideoFile(file.name, file.mime_type)), [data?.files, localSearch.results, searching, tab]);
+        .filter(file => tab !== 'timeline' || isImageFile(file.name) || isVideoFile(file.name, file.mime_type))
+        .filter(file => !tagFilters.length || (tagFilters.includes('__untagged__') ? file.tags.length === 0 : tagAny ? tagFilters.some(tag => file.tags.includes(tag)) : tagFilters.every(tag => file.tags.includes(tag)))), [data?.files, localSearch.results, searching, tab, tagFilters, tagAny]);
     const photos = useMemo(() => files.filter(file => isImageFile(file.name)), [files]);
     const knownFiles = useMemo(() => [...new Map([...(data?.files || []), ...localSearch.results].map(file => [file.key, file])).values()], [data?.files, localSearch.results]);
     const selectedFiles = useMemo(() => knownFiles.filter(file => selected.has(file.key)), [knownFiles, selected]);
@@ -98,6 +101,7 @@ export function WorkspaceHub({ folders, initialKeys = [], initialTab = 'library'
             <nav className="mx-auto flex max-w-[1600px] gap-1 overflow-x-auto" aria-label={t('workspace.views')}>{([['library', Library], ['timeline', Image], ['watch', Play], ['offline', Download], ['cleanup', Trash2], ['activity', Activity], ['storage', HardDrive]] as const).map(([value, Icon]) => <button key={value} type="button" aria-current={tab === value ? 'page' : undefined} onClick={() => setTab(value)} className={`flex min-h-12 shrink-0 items-center gap-2 border-b-2 px-4 text-sm ${tab === value ? 'border-telegram-primary text-telegram-primary' : 'border-transparent text-telegram-subtext'}`}><Icon className="h-4 w-4" />{t(`workspace.tabs.${value}`)}</button>)}</nav>
         </header>
         <main className="mx-auto max-w-[1600px] space-y-4 p-4 pb-[max(2rem,env(safe-area-inset-bottom))] md:p-6">
+            {owner && <><TagPanel ownerId={owner} files={knownFiles} selected={selectedFiles} filter={tagFilters} setFilter={setTagFilters}/>{tagFilters.length > 1 && <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={tagAny} onChange={e => setTagAny(e.target.checked)}/>{t('tag_ui.any')}</label>}</>}
             {(error || workspace.accountError || workspace.error) && <div role="alert" className="flex items-center justify-between gap-3 rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-sm"><p>{error || t(workspace.accountError ? 'workspace.error_account' : 'workspace.error_operation')}</p><button type="button" aria-label={t('common.close')} onClick={() => setError(null)} className="min-h-11 min-w-11"><X className="mx-auto h-4 w-4" /></button></div>}
             {(workspace.isLoading || busy) && <p role="status" className="flex items-center gap-2 text-sm text-telegram-subtext"><Loader2 className="h-4 w-4 animate-spin" />{t('common.loading')}</p>}
             {workspace.indexing && <p role="status" className="text-sm text-telegram-subtext">{t('workspace.scan_progress', { count: data?.files.length || 0 })}</p>}
@@ -135,7 +139,7 @@ export function WorkspaceHub({ folders, initialKeys = [], initialTab = 'library'
                         <p className="text-xs text-telegram-subtext">{t('workspace.collection_local')}</p>
                     </div>}
                     {collection && (() => { const album = data.collections.find(c => c.id === collection); const cover = data.files.find(file => file.key === album?.coverKey); return cover ? <div className="flex items-center gap-4 rounded-2xl border border-telegram-border p-3"><div className="h-20 w-28 overflow-hidden rounded-xl"><WorkspaceThumbnail ownerId={owner} file={cover} /></div><div><h2 className="text-lg font-semibold">{album?.name}</h2><p className="text-xs text-telegram-subtext">{t('workspace.cover_selected')}</p></div></div> : null; })()}
-                    <MediaTimeline ownerId={owner} files={files} selected={selected} onSelect={select} onOpen={open} onFolder={onFolder} onFavorite={favorite} onOrganize={file => { setSelected(new Set([file.key])); requestAnimationFrame(() => { selectionControls.current?.scrollIntoView({ block: 'nearest' }); selectionControls.current?.focus(); }); }} gallery={tab === 'timeline'} onLoadMore={searching && localSearch.more ? localSearch.loadMore : undefined} loadingMore={localSearch.isSearching && localSearch.results.length > 0} />
+                    <MediaTimeline onTag={tag => setTagFilters([tag])} ownerId={owner} files={files} selected={selected} onSelect={select} onOpen={open} onFolder={onFolder} onFavorite={favorite} onOrganize={file => { setSelected(new Set([file.key])); requestAnimationFrame(() => { selectionControls.current?.scrollIntoView({ block: 'nearest' }); selectionControls.current?.focus(); }); }} gallery={tab === 'timeline'} onLoadMore={searching && localSearch.more ? localSearch.loadMore : undefined} loadingMore={localSearch.isSearching && localSearch.results.length > 0} />
                 </div>
             </div>}
         </main>

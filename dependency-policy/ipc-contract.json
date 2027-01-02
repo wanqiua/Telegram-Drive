@@ -1,0 +1,219 @@
+{
+  "schemaVersion": 1,
+  "scope": "Desktop file, transfer and account services and their current clients. Names only; payloads require type and E2E validation.",
+  "registries": [
+    "app/src-tauri/src/lib.rs"
+  ],
+  "sources": [
+    {
+      "path": "app/src/components/desktop/DesktopDashboard.tsx"
+    },
+    {
+      "path": "app/src/components/desktop/controllers"
+    },
+    {
+      "path": "app/src/components/desktop/dashboard/AccountSwitcherMenu.tsx"
+    },
+    {
+      "path": "app/src/components/shared/AuthWizard.tsx"
+    },
+    {
+      "path": "app/src/components/shared/auth"
+    },
+    {
+      "path": "app/src/hooks/useFileUpload.ts"
+    },
+    {
+      "path": "app/src/hooks/useFileDownload.ts"
+    },
+    {
+      "path": "app/src/hooks/useDesktopTransferQueue.ts"
+    },
+    {
+      "path": "app/src/hooks/useFileOperations.ts"
+    },
+    {
+      "path": "app/src/hooks/useTelegramConnection.ts"
+    },
+    {
+      "path": "app/src/hooks/useGlobalFileSearch.ts"
+    },
+    {
+      "path": "app/src/services/desktopFiles.ts"
+    },
+    {
+      "path": "app/src/services/fileTags.ts"
+    },
+    {
+      "path": "app/src/services/fileListRefresh.ts"
+    },
+    {
+      "path": "app/src/services/currentAccount.ts"
+    },
+    {
+      "path": "app/src/services/accountProfiles.ts"
+    },
+    {
+      "path": "app/src/services/desktopTransferEngine.ts"
+    },
+    {
+      "path": "app/src/services/transferActivity.ts"
+    },
+    {
+      "path": "app/src/services/localPlayer.ts"
+    },
+    {
+      "path": "app/src/services/mediaSplitTemporary.ts"
+    },
+    {
+      "path": "app/src/services/mediaSplitStorage.ts"
+    },
+    {
+      "path": "app/src/components/desktop/playback/unified"
+    },
+    {
+      "path": "app/src/components/desktop/playback/adaptive/hls.ts"
+    }
+  ],
+  "staticCommands": [
+    "cmd_assign_folder_to_group",
+    "cmd_auth_cancel_code",
+    "cmd_auth_check_password",
+    "cmd_auth_request_code",
+    "cmd_auth_resend_code",
+    "cmd_auth_sign_in",
+    "cmd_begin_add_profile",
+    "cmd_cancel_transcode",
+    "cmd_clean_cache",
+    "cmd_clear_api_hash",
+    "cmd_create_folder",
+    "cmd_create_group",
+    "cmd_delete_file",
+    "cmd_delete_folder",
+    "cmd_delete_group",
+    "cmd_delete_temp_zip",
+    "cmd_download_file",
+    "cmd_edit_file_tags",
+    "cmd_export_folder_invite",
+    "cmd_get_bandwidth",
+    "cmd_get_cached_files",
+    "cmd_get_enriched_folders",
+    "cmd_get_file_activity",
+    "cmd_get_file_encryption_info",
+    "cmd_get_file_tag_values",
+    "cmd_get_files",
+    "cmd_get_groups",
+    "cmd_get_offline_files",
+    "cmd_get_storage_insight",
+    "cmd_get_stream_info",
+    "cmd_get_tagged_files",
+    "cmd_get_transcode_capabilities",
+    "cmd_get_transcode_status",
+    "cmd_get_vault_status",
+    "cmd_list_profiles",
+    "cmd_load_api_hash",
+    "cmd_logout",
+    "cmd_media_external_cancel",
+    "cmd_media_external_open",
+    "cmd_media_hls_close",
+    "cmd_media_hls_open",
+    "cmd_media_player_detect",
+    "cmd_media_player_validate",
+    "cmd_media_split_storage_get",
+    "cmd_media_split_storage_set",
+    "cmd_media_split_temp_clear",
+    "cmd_media_split_temp_status",
+    "cmd_move_files",
+    "cmd_open_file_externally",
+    "cmd_prepare_transcoded_stream",
+    "cmd_record_file_opened",
+    "cmd_remove_profile",
+    "cmd_rename_file",
+    "cmd_rename_folder",
+    "cmd_reset_proxy_connection",
+    "cmd_scan_folders",
+    "cmd_search_local",
+    "cmd_set_file_activity_flag",
+    "cmd_stage_file_passphrase",
+    "cmd_store_api_hash",
+    "cmd_switch_profile",
+    "cmd_toggle_folder_visibility",
+    "cmd_touch_file_inventory",
+    "cmd_transfer_activity",
+    "cmd_transfer_adopt_legacy",
+    "cmd_transfer_clear_terminal",
+    "cmd_transfer_discard_legacy",
+    "cmd_transfer_enqueue_many",
+    "cmd_transfer_list",
+    "cmd_transfer_remove",
+    "cmd_transfer_retry_failed_upload",
+    "cmd_transfer_set_limits",
+    "cmd_transfer_supply_prompt_token",
+    "cmd_update_folder_order",
+    "cmd_update_group",
+    "cmd_update_group_order",
+    "cmd_validate_dropped_paths",
+    "cmd_workspace_account",
+    "cmd_zip_folder"
+  ],
+  "requiredWindowsCommands": [
+    "cmd_edit_file_tags",
+    "cmd_get_file_tag_values",
+    "cmd_get_tag_state",
+    "cmd_get_tagged_files",
+    "cmd_group_split_media",
+    "cmd_inspect_split_media",
+    "cmd_media_external_cancel",
+    "cmd_media_external_open",
+    "cmd_media_hls_close",
+    "cmd_media_hls_open",
+    "cmd_media_player_detect",
+    "cmd_media_player_validate",
+    "cmd_media_split_storage_get",
+    "cmd_media_split_storage_set",
+    "cmd_media_split_temp_clear",
+    "cmd_media_split_temp_status",
+    "cmd_media_window_open",
+    "cmd_media_window_snapshot",
+    "cmd_merge_legacy_split_video",
+    "cmd_refresh_file_tags",
+    "cmd_reset_proxy_connection",
+    "cmd_save_common_tags",
+    "cmd_transfer_remove"
+  ],
+  "finiteDynamic": [
+    {
+      "source": "app/src/components/shared/AuthWizard.tsx",
+      "template": "command",
+      "commands": [
+        "cmd_auth_qr_login",
+        "cmd_auth_qr_poll"
+      ]
+    },
+    {
+      "source": "app/src/services/desktopTransferEngine.ts",
+      "template": "`cmd_transfer_${action}_all`",
+      "commands": [
+        "cmd_transfer_cancel_all",
+        "cmd_transfer_pause_all",
+        "cmd_transfer_resume_all"
+      ]
+    },
+    {
+      "source": "app/src/services/desktopTransferEngine.ts",
+      "template": "`cmd_transfer_${action}`",
+      "commands": [
+        "cmd_transfer_cancel",
+        "cmd_transfer_pause",
+        "cmd_transfer_resume",
+        "cmd_transfer_retry"
+      ]
+    }
+  ],
+  "compatibilityCommands": [
+    "cmd_cancel_transfer",
+    "cmd_upload_file",
+    "cmd_upload_from_url",
+    "initiate_upload"
+  ]
+}

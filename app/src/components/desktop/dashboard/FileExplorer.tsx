@@ -1,6 +1,6 @@
 import { fileLocationKey, sourceFolder } from '../../../services/fileIdentity';
 import { useState, useMemo, useCallback, useRef, useEffect } from 'react';
-import { Plus, ArrowUpDown, ArrowUp, ArrowDown, Download, FolderInput, FolderUp, Share2, Trash2, X } from 'lucide-react';
+import { Plus, ArrowUpDown, ArrowUp, ArrowDown, FolderUp } from 'lucide-react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useTranslation } from 'react-i18next';
 import { useSettings } from '../../../context/SettingsContext';
@@ -8,6 +8,7 @@ import { FileCard } from './FileCard';
 import { EmptyState } from './EmptyState';
 import { TelegramFile, TelegramFolder } from '../../../types';
 import { ContextMenu } from './ContextMenu';
+import { isSplitMediaCandidate } from './fileActionDescriptors';
 import { FileListItem } from './FileListItem';
 import { Skeleton } from '../../ui';
 import { quietMetrics } from '../../../design/contracts';
@@ -26,26 +27,25 @@ interface FileExplorerProps {
     showEmptyFolder?: boolean;
     error: Error | null;
     viewMode: 'grid' | 'list';
-    selectedIds: number[];
-    selectedKeys?: string[];
-    selectionKey?: (file: TelegramFile) => string;
-    selectionHeader?: {
-        selectAll: () => void;
-        clear: () => void;
-        download: () => void;
-        move: () => void;
-        share: () => void;
-        delete: () => void;
-    };
+    selectedFiles: TelegramFile[];
     activeFolderId: number | null;
     onFileClick: (e: React.MouseEvent, file: TelegramFile, orderedFiles: TelegramFile[]) => void;
+    onFileDoubleClick: (e: React.MouseEvent, file: TelegramFile, orderedFiles: TelegramFile[]) => void;
     onDelete: (file: TelegramFile) => void;
     onDownload: (file: TelegramFile) => void;
     onPreview: (file: TelegramFile, orderedFiles?: TelegramFile[]) => void;
+    onLocalPlayer?: (file: TelegramFile) => void;
+    onLocalPlayerFull?: (file: TelegramFile) => void;
     onManualUpload: () => void;
     onFolderUpload: () => void;
     showFolderUpload: boolean;
+    showInlineUpload?: boolean;
     onToggleSelection: (file: TelegramFile) => void;
+    selectionHeader?: {
+        actions: React.ReactNode;
+        selectAll: () => void;
+        clearSelection: () => void;
+    };
     onShare?: (file: TelegramFile) => void;
     onRename?: (file: TelegramFile) => void;
     onFileMove?: (file: TelegramFile) => void;
@@ -56,6 +56,9 @@ interface FileExplorerProps {
     onSortChange: (field: SortField) => void;
     onToggleFavorite?: (file: TelegramFile) => void;
     onTogglePinned?: (file: TelegramFile) => void;
+    onMergeLegacySplit?: (file: TelegramFile) => void;
+    onGroupSplit?: (files: TelegramFile[]) => void;
+    onEditTags?: (files: TelegramFile[]) => void;
     syncProgress?: { active: boolean; count: number };
     selectionDisabled?: boolean;
     disableDrag?: boolean;
@@ -95,16 +98,17 @@ function useGridColumns(containerRef: React.RefObject<HTMLDivElement | null>) {
 }
 
 export function FileExplorer({
-    files, loading, showEmptyFolder = true, error, viewMode, selectedIds, selectedKeys, selectionHeader, activeFolderId, selectionKey = fileLocationKey,
-    onFileClick, onDelete, onDownload, onPreview, onManualUpload, onFolderUpload, showFolderUpload, onToggleSelection, onShare, onRename, onFileMove,
-    folders, cardScale, sortField, sortDirection, onSortChange, onToggleFavorite, onTogglePinned, syncProgress, selectionDisabled = false, disableDrag = selectionDisabled
+    files, loading, showEmptyFolder = true, error, viewMode, selectedFiles, activeFolderId, selectionHeader,
+    onFileClick, onFileDoubleClick, onDelete, onDownload, onPreview, onLocalPlayer, onLocalPlayerFull, onManualUpload, onFolderUpload, showFolderUpload, showInlineUpload = true, onToggleSelection, onShare, onRename, onFileMove,
+    folders, cardScale, sortField, sortDirection, onSortChange, onToggleFavorite, onTogglePinned, onMergeLegacySplit, onGroupSplit, onEditTags, syncProgress, selectionDisabled = false, disableDrag = false
 }: FileExplorerProps) {
     const [contextMenu, setContextMenu] = useState<{ x: number; y: number; file: TelegramFile } | null>(null);
     const { t } = useTranslation();
     const { settings } = useSettings();
+    const selectionKey = useCallback((file: TelegramFile) => fileLocationKey(file, activeFolderId), [activeFolderId]);
+    const selectedKeys = useMemo(() => new Set(selectedFiles.map(selectionKey)), [selectedFiles, selectionKey]);
+    const dragIds = useMemo(() => disableDrag ? [] : selectedFiles.map(file => file.id), [disableDrag, selectedFiles]);
 
-    const selected = useMemo(() => new Set(selectedKeys), [selectedKeys]);
-    const isSelected = (file: TelegramFile) => selectedKeys ? selected.has(selectionKey(file)) : selectedIds.includes(file.id);
     const parentRef = useRef<HTMLDivElement>(null);
     const { columns: baseColumns, containerWidth } = useGridColumns(parentRef);
 
@@ -125,15 +129,41 @@ export function FileExplorer({
     }, []);
 
     // Drop stale actions (and any decrypted name) when a vault lock or
-    // inventory refresh removes the exact row that opened the menu.
-    if (contextMenu && !files.includes(contextMenu.file)) setContextMenu(null);
+    // inventory refresh removes the row that opened the menu, without closing
+    // when background polling or transfer updates merely recreate object refs.
+    const activeContextFile = useMemo(() => {
+        if (!contextMenu) return null;
+        return files.find(candidate =>
+            candidate.id === contextMenu.file.id
+            && (candidate.folder_id ?? null) === (contextMenu.file.folder_id ?? null)
+            && (candidate.type ?? 'file') === (contextMenu.file.type ?? 'file')
+            && (candidate.encryption_state ?? 'plain') === (contextMenu.file.encryption_state ?? 'plain')
+        ) ?? null;
+    }, [contextMenu, files]);
+    if (contextMenu && !activeContextFile) setContextMenu(null);
 
+    const collator = useMemo(() => new Intl.Collator(settings.language, { numeric: true, sensitivity: 'base' }), [settings.language]);
+    const sortedCache = useRef<{ files: TelegramFile[]; order: number[]; sorted: TelegramFile[]; collator: Intl.Collator; field: SortField; direction: SortDirection; folder: number | null } | null>(null);
     const sortedFiles = useMemo(() => {
-        return [...files].sort((a, b) => {
+        const previous = sortedCache.current;
+        const sortValue = (file: TelegramFile) => sortField === 'name' ? file.name : sortField === 'size' ? file.size || 0 : file.created_at || '';
+        const sameOrder = previous && previous.collator === collator && previous.field === sortField && previous.direction === sortDirection && previous.folder === activeFolderId
+            && previous.files.length === files.length && files.every((file, index) => {
+                const old = previous.files[index];
+                return file === old || file.id === old.id && file.folder_id === old.folder_id && file.type === old.type && sortValue(file) === sortValue(old);
+            });
+        let sorted: TelegramFile[];
+        let order: number[];
+        if (sameOrder) {
+            order = previous.order;
+            sorted = files.every((file, index) => file === previous.files[index]) ? previous.sorted : order.map(index => files[index]);
+        } else {
+            order = Array.from({ length: files.length }, (_, index) => index).sort((left, right) => {
+            const a = files[left], b = files[right];
             let comparison = 0;
             switch (sortField) {
                 case 'name':
-                    comparison = a.name.localeCompare(b.name, settings.language, { numeric: true, sensitivity: 'base' });
+                    comparison = collator.compare(a.name, b.name);
                     break;
                 case 'size':
                     comparison = (a.size || 0) - (b.size || 0);
@@ -144,36 +174,31 @@ export function FileExplorer({
             }
             return sortDirection === 'asc' ? comparison : -comparison;
         });
-    }, [files, settings.language, sortField, sortDirection]);
+            sorted = order.map(index => files[index]);
+        }
+        sortedCache.current = { files, order, sorted, collator, field: sortField, direction: sortDirection, folder: activeFolderId };
+        return sorted;
+    }, [files, collator, sortField, sortDirection, activeFolderId]);
 
     const handlePreviewRequest = useCallback((file: TelegramFile) => {
         onPreview(file, sortedFiles);
     }, [onPreview, sortedFiles]);
 
-    const handleFileDoubleClick = (event: React.MouseEvent, file: TelegramFile) => {
-        if (event.shiftKey || event.ctrlKey || event.metaKey || (event.target as Element).closest('button')) return;
-        handlePreviewRequest(file);
-    };
 
+    const itemsWithUpload = useMemo(() => {
+        if (!showInlineUpload) return sortedFiles;
+        const tail: ('upload' | 'upload-folder')[] = ['upload'];
+        if (showFolderUpload) tail.push('upload-folder');
+        return [...sortedFiles, ...tail];
+    }, [sortedFiles, showInlineUpload, showFolderUpload]);
 
-    const showInlineUpload = !selectionHeader;
     const gridRows = useMemo(() => {
         const rows: (TelegramFile | 'upload' | 'upload-folder')[][] = [];
-        const tail: ('upload' | 'upload-folder')[] = showInlineUpload ? ['upload'] : [];
-        if (showInlineUpload && showFolderUpload) tail.push('upload-folder');
-        const itemsWithUpload: (TelegramFile | 'upload' | 'upload-folder')[] = [...sortedFiles, ...tail];
         for (let i = 0; i < itemsWithUpload.length; i += columns) {
             rows.push(itemsWithUpload.slice(i, i + columns));
         }
         return rows;
-    }, [sortedFiles, columns, showFolderUpload, showInlineUpload]);
-
-
-    const listItems = useMemo(() => {
-        const tail: ('upload' | 'upload-folder')[] = showInlineUpload ? ['upload'] : [];
-        if (showInlineUpload && showFolderUpload) tail.push('upload-folder');
-        return [...sortedFiles, ...tail];
-    }, [sortedFiles, showFolderUpload, showInlineUpload]);
+    }, [itemsWithUpload, columns]);
 
 
     const gridVirtualizer = useVirtualizer({
@@ -185,7 +210,7 @@ export function FileExplorer({
     });
 
     const listVirtualizer = useVirtualizer({
-        count: listItems.length,
+        count: itemsWithUpload.length,
         getScrollElement: () => parentRef.current,
         estimateSize: () => LIST_ROW_HEIGHT,
         overscan: 5,
@@ -240,62 +265,53 @@ export function FileExplorer({
     }
 
     if (error) {
-        return <div className="flex flex-1 items-center justify-center p-3 text-ui text-app-danger">Error loading files</div>;
+        return <div className="flex flex-1 items-center justify-center p-3 text-ui text-app-danger">{t('ui_copy.error_loading_files')}</div>;
     }
 
     if (files.length === 0) {
         if (!showEmptyFolder) return null;
         return (
             <div className="flex-1 overflow-auto p-3">
-                <EmptyState onUpload={onManualUpload} />
+                <EmptyState onUpload={showInlineUpload ? onManualUpload : undefined} />
             </div>
         );
     }
 
-    const allSelected = files.every(isSelected);
-    const count = selected.size;
-    const showActions = selectionHeader && count > 0;
-    const columnsClass = 'grid-cols-[1.75rem_minmax(0,1fr)_2rem] sm:grid-cols-[1.75rem_minmax(0,2fr)_6rem_8rem_2rem]';
+    const hasSelection = selectedKeys.size > 0;
+    const allSelected = hasSelection && files.every(file => selectedKeys.has(selectionKey(file)));
+    const showActions = Boolean(selectionHeader && hasSelection);
+    const gridSelectAll = selectionHeader && viewMode === 'grid' && !selectionDisabled;
+    const contextSelection = activeContextFile && selectedKeys.has(selectionKey(activeContextFile)) ? selectedFiles : null;
+    const splitSelection = contextSelection?.every(file => sourceFolder(file, activeFolderId) === sourceFolder(activeContextFile, activeFolderId)) ? contextSelection : null;
     const header = (
-        <div data-file-header className={`grid items-center gap-3 border-b border-app-border-subtle px-3 text-metadata font-medium text-app-text-secondary select-none
-            ${selectionHeader ? 'h-[38px]' : 'h-8'} ${showActions ? 'grid-cols-[1.75rem_minmax(0,1fr)] bg-app-selected' : columnsClass}`}>
-            {selectionHeader && !selectionDisabled ? (
-                <input type="checkbox" aria-label={t('shortcut_labels.select_all')} title={t('shortcut_labels.select_all')}
-                    className="h-4 w-4 cursor-pointer justify-self-center accent-app-accent"
-                    checked={allSelected} ref={node => { if (node) node.indeterminate = count > 0 && !allSelected; }}
-                    onChange={event => event.target.checked ? selectionHeader.selectAll() : selectionHeader.clear()} />
-            ) : <div aria-hidden="true" />}
-            {showActions ? (
-                <div className="flex min-w-0 items-center gap-1">
-                    <span className="me-auto truncate font-semibold text-app-accent">{t('workspace.selected_count', { count })}</span>
-                    {([
-                        ['files.download', Download, selectionHeader.download],
-                        ['files.move_to', FolderInput, selectionHeader.move],
-                        ['files.share', Share2, selectionHeader.share],
-                        ['files.clear_selection', X, selectionHeader.clear],
-                        ['files.delete', Trash2, selectionHeader.delete],
-                    ] as const).map(([label, Icon, action]) => (
-                        <button key={label} type="button" onClick={action} title={t(label)} aria-label={t(label)}
-                            className="quiet-control flex h-7 shrink-0 items-center gap-1 px-2 hover:bg-app-hover hover:text-app-text">
-                            <Icon className="h-4 w-4" aria-hidden="true" />
-                            <span className="hidden md:inline">{t(label)}</span>
-                        </button>
-                    ))}
-                </div>
-            ) : viewMode === 'grid' ? (
-                !selectionDisabled && <span className="col-start-2 col-end-[-1]">{t('shortcut_labels.select_all')}</span>
-            ) : <>
-                <button onClick={() => onSortChange('name')} className="flex items-center gap-1 transition-colors hover:text-app-text">
-                    {t('common.name')} <SortIcon field="name" />
-                </button>
-                <button onClick={() => onSortChange('size')} className="hidden sm:flex items-center justify-end gap-1 transition-colors hover:text-app-text">
-                    {t('common.size')} <SortIcon field="size" />
-                </button>
-                <button onClick={() => onSortChange('date')} className="hidden sm:flex items-center justify-end gap-1 transition-colors hover:text-app-text">
-                    {t('common.date')} <SortIcon field="date" />
-                </button>
-                <div aria-hidden="true" />
-            </>}
+        <div className={selectionHeader ? 'bg-app-canvas' : undefined} data-file-header>
+            <div className={`grid items-center gap-3 border-b border-app-border-subtle px-3 text-metadata font-medium text-app-text-secondary select-none ${selectionHeader ? 'h-[38px]' : 'h-8'}
+                ${showActions ? 'grid-cols-[1.75rem_minmax(0,1fr)] bg-app-selected' : 'grid-cols-[1.75rem_minmax(0,1fr)_5.5rem] sm:grid-cols-[1.75rem_minmax(0,2fr)_6rem_7.5rem_5.5rem] bg-app-surface-sunken/20'}`}>
+                {selectionHeader && !selectionDisabled ? (
+                    <input type="checkbox" aria-label={t('shortcut_labels.select_all')} title={t('shortcut_labels.select_all')}
+                        className="h-4 w-4 cursor-pointer justify-self-center accent-app-accent"
+                        checked={allSelected} ref={node => { if (node) node.indeterminate = hasSelection && !allSelected; }}
+                        onChange={event => event.target.checked ? selectionHeader.selectAll() : selectionHeader.clearSelection()} />
+                ) : <div aria-hidden="true" />}
+                {showActions && selectionHeader?.actions}
+                {!showActions && gridSelectAll && (
+                    <button type="button" className="col-start-2 col-end-[-1] justify-self-start hover:text-app-text" onClick={selectionHeader.selectAll}>
+                        {t('shortcut_labels.select_all')}
+                    </button>
+                )}
+                {!showActions && !gridSelectAll && <>
+                    <button onClick={() => onSortChange('name')} className="flex items-center gap-1 transition-colors hover:text-app-text">
+                        {t('common.name')} <SortIcon field="name" />
+                    </button>
+                    <button onClick={() => onSortChange('size')} className="hidden sm:flex items-center justify-end gap-1 transition-colors hover:text-app-text">
+                        {t('common.size')} <SortIcon field="size" />
+                    </button>
+                    <button onClick={() => onSortChange('date')} className="hidden sm:flex items-center justify-end gap-1 transition-colors hover:text-app-text">
+                        {t('common.date')} <SortIcon field="date" />
+                    </button>
+                    <div aria-hidden="true" />
+                </>}
+            </div>
         </div>
     );
 
@@ -303,24 +319,26 @@ export function FileExplorer({
         <div
             ref={parentRef}
             data-testid="file-explorer"
-            className="custom-scrollbar isolate flex-1 overflow-auto p-3"
+            className="custom-scrollbar flex-1 overflow-auto p-3"
             onClick={event => {
-                if (selectionHeader && count && !(event.target as Element).closest('[data-file-header], [role="group"], button, [role="status"]')) {
-                    selectionHeader.clear();
+                if (selectionHeader && hasSelection && !(event.target as Element).closest('[data-file-header], [role="group"], button, [role="status"]')) {
+                    selectionHeader.clearSelection();
                 }
             }}
         >
-            {selectionHeader && <div className="sticky -top-3 z-20 bg-app-canvas">{header}</div>}
-            {syncProgress?.active && syncProgress.count > 0 && (
-                <div className={`sticky ${selectionHeader ? 'top-[26px]' : 'top-0'} z-10 mx-auto mb-3 flex w-fit items-center gap-2 rounded-full border border-app-accent/20 bg-app-surface-raised px-3 py-1.5 text-xs text-app-text-secondary shadow-lg`} role="status" aria-live="polite">
-                    <span className="h-2 w-2 animate-pulse rounded-full bg-app-accent" />
-                    Syncing {syncProgress.count.toLocaleString()} messages…
-                </div>
-            )}
+            <div className={selectionHeader ? 'sticky -top-3 z-20 bg-app-canvas' : 'sticky top-0 z-10'}>
+                {syncProgress?.active && syncProgress.count > 0 && (
+                    <div className="mx-auto mb-3 flex w-fit items-center gap-2 rounded-full border border-app-accent/20 bg-app-surface-raised px-3 py-1.5 text-xs text-app-text-secondary shadow-lg" role="status" aria-live="polite">
+                        <span className="h-2 w-2 animate-pulse rounded-full bg-app-accent" />
+                        {t('ui_copy.syncing_messages', { count: syncProgress.count.toLocaleString() })}
+                    </div>
+                )}
+                {selectionHeader && header}
+            </div>
             {viewMode === 'grid' ? (
                 <>
                     <div
-                        className="relative w-full"
+                        className={selectionHeader ? 'relative mt-2 w-full' : 'relative w-full'}
                         style={{ height: `${gridVirtualizer.getTotalSize()}px` }}
                     >
                         {gridVirtualizer.getVirtualItems().map((virtualRow) => {
@@ -336,7 +354,7 @@ export function FileExplorer({
                                         gap: `${GRID_GAP}px`,
                                     }}
                                 >
-                                    {row.map((item) => {
+                                    {row.map(item => {
                                         if (item === 'upload') {
                                             return (
                                                 <button
@@ -368,9 +386,9 @@ export function FileExplorer({
                                             <FileCard
                                                 key={selectionKey(file)}
                                                 file={file}
-                                                isSelected={isSelected(file)}
+                                                isSelected={selectedKeys.has(selectionKey(file))}
                                                 onClick={(e) => onFileClick(e, file, sortedFiles)}
-                                                onDoubleClick={selectionHeader && !selectionDisabled && file.type !== 'folder' ? (event) => handleFileDoubleClick(event, file) : undefined}
+                                                onDoubleClick={e => onFileDoubleClick(e, file, sortedFiles)}
                                                 onContextMenu={(e) => handleContextMenu(e, file)}
                                                 onDelete={() => onDelete(file)}
                                                 onDownload={() => onDownload(file)}
@@ -379,7 +397,7 @@ export function FileExplorer({
                                                 height={cardHeight}
                                                 onToggleSelection={selectionDisabled ? undefined : () => onToggleSelection(file)}
                                                 onShare={onShare ? () => onShare(file) : undefined}
-                                                selectedIds={selectedIds}
+                                                dragIds={dragIds}
                                                 disableDrag={disableDrag}
                                             />
                                         );
@@ -398,7 +416,7 @@ export function FileExplorer({
                         style={{ height: `${listVirtualizer.getTotalSize()}px` }}
                     >
                         {listVirtualizer.getVirtualItems().map((virtualItem) => {
-                            const item = listItems[virtualItem.index];
+                            const item = itemsWithUpload[virtualItem.index];
                             if (item === 'upload') {
                                 return (
                                     <div
@@ -442,11 +460,14 @@ export function FileExplorer({
                                 >
                                     <FileListItem
                                         file={file}
-                                        selectedIds={selectedIds}
-                                        isSelected={isSelected(file)}
+                                        isSelected={selectedKeys.has(selectionKey(file))}
+                                        hasSelection={hasSelection}
+                                        dragIds={dragIds}
                                         onToggleSelection={selectionHeader && !selectionDisabled ? () => onToggleSelection(file) : undefined}
                                         onFileClick={(e, clickedFile) => onFileClick(e, clickedFile, sortedFiles)}
-                                        onDoubleClick={selectionHeader && !selectionDisabled && file.type !== 'folder' ? (event) => handleFileDoubleClick(event, file) : undefined}
+                                        onFileDoubleClick={(e, clickedFile) => onFileDoubleClick(e, clickedFile, sortedFiles)}
+                                        onPreview={() => handlePreviewRequest(file)}
+                                        onDownload={() => onDownload(file)}
                                         handleContextMenu={handleContextMenu}
                                         disableDrag={disableDrag}
                                     />
@@ -457,48 +478,62 @@ export function FileExplorer({
                 </div>
             )}
 
-            {contextMenu && (
+            {contextMenu && activeContextFile && (
                 <ContextMenu
                     x={contextMenu.x}
                     y={contextMenu.y}
-                    file={contextMenu.file}
+                    file={activeContextFile}
                     onClose={() => setContextMenu(null)}
+                    onLocalPlayer={onLocalPlayer ? () => { onLocalPlayer(activeContextFile); setContextMenu(null); } : undefined}
+                    onLocalPlayerFull={onLocalPlayerFull ? () => { onLocalPlayerFull(activeContextFile); setContextMenu(null); } : undefined}
                     onDownload={() => {
-                        onDownload(contextMenu.file);
+                        onDownload(activeContextFile);
                         setContextMenu(null);
                     }}
                     onDelete={() => {
-                        onDelete(contextMenu.file);
+                        onDelete(activeContextFile);
                         setContextMenu(null);
                     }}
                     onPreview={() => {
-                        if (contextMenu.file.type === 'folder') {
-                             onFileClick({ preventDefault: () => { }, stopPropagation: () => { } } as React.MouseEvent, contextMenu.file, sortedFiles);
+                        if (activeContextFile.type === 'folder') {
+                            onFileDoubleClick({} as React.MouseEvent, activeContextFile, sortedFiles);
                         } else {
-                            handlePreviewRequest(contextMenu.file);
+                            handlePreviewRequest(activeContextFile);
                         }
                         setContextMenu(null);
                     }}
                     onShare={onShare ? () => {
-                        onShare(contextMenu.file);
+                        onShare(activeContextFile);
                         setContextMenu(null);
                     } : undefined}
                     onRename={onRename ? () => {
-                        onRename(contextMenu.file);
+                        onRename(activeContextFile);
                         setContextMenu(null);
                     } : undefined}
                     onMove={onFileMove ? () => {
-                        onFileMove(contextMenu.file);
+                        onFileMove(activeContextFile);
                         setContextMenu(null);
                     } : undefined}
                     folders={folders}
                     activeFolderId={activeFolderId}
                     onToggleFavorite={onToggleFavorite ? () => {
-                        onToggleFavorite(contextMenu.file);
+                        onToggleFavorite(activeContextFile);
                         setContextMenu(null);
                     } : undefined}
                     onTogglePinned={onTogglePinned ? () => {
-                        onTogglePinned(contextMenu.file);
+                        onTogglePinned(activeContextFile);
+                        setContextMenu(null);
+                    } : undefined}
+                    onMergeLegacySplit={onMergeLegacySplit ? () => {
+                        onMergeLegacySplit(activeContextFile);
+                        setContextMenu(null);
+                    } : undefined}
+                    onGroupSplit={onGroupSplit && (isSplitMediaCandidate(activeContextFile) || (splitSelection?.length ?? 0) > 1) ? () => {
+                        onGroupSplit(splitSelection ? sortedFiles.filter(file => selectedKeys.has(selectionKey(file))) : [activeContextFile]);
+                        setContextMenu(null);
+                    } : undefined}
+                    onEditTags={onEditTags ? () => {
+                        onEditTags(contextSelection ?? [activeContextFile]);
                         setContextMenu(null);
                     } : undefined}
                 />

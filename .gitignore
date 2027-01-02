@@ -4,9 +4,6 @@ dist/
 /app/test-results/
 /app/playwright-report/
 /app/coverage/
-/supporter-service/coverage/
-/supporter-service/.dev.vars
-/supporter-service/.wrangler/
 .DS_Store
 .env
 
@@ -67,3 +64,16 @@ local.properties
 *_DEV_NOTES.md
 
 /review/
+
+# Local refactor management and private consumer validation.
+/Docs/REFACTOR_EXECUTION_PLAN.md
+/Docs/refactor-tasks.csv
+/Docs/refactor-local/
+/app/tsconfig.mobile.local.json
+/app/scripts/check-mobile-types.local.cjs
+
+# Private platform implementations stay local.
+/app/src/local-platform/
+
+# Local source snapshots and installer backups
+/backups/

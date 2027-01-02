@@ -180,6 +180,16 @@ pub fn sweep_stale_staging_in(root: &Path, max_age: std::time::Duration) {
     };
     for entry in entries.flatten() {
         let path = entry.path();
+        // Media split payloads carry durable retry plans and ownership leases.
+        // Their task-aware cleaner decides whether the source can regenerate;
+        // an old timestamp is never authority to remove them.
+        if entry.file_name().to_str().is_some_and(|name| {
+            name.starts_with("media-split-cache-")
+                || name.starts_with(".media-split-cleanup-")
+                || name.starts_with("media-segments-")
+        }) {
+            continue;
+        }
         let Ok(metadata) = std::fs::symlink_metadata(&path) else {
             continue;
         };

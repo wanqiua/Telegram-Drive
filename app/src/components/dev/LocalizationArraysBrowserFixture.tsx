@@ -11,7 +11,7 @@ import { ThemesTab } from '../desktop/dashboard/ThemesTab';
 import { TouchFileList } from '../mobile/TouchFileList';
 import { Toaster } from 'sonner';
 
-/** Real presentation/state/providers; native storage, Telegram and payments remain controlled. */
+/** Real presentation/state/providers; native storage and Telegram remain controlled. */
 export function LocalizationArraysBrowserFixture() {
   const { i18n } = useTranslation();
   const { settings, updateSetting, updateSettings, isLoaded } = useSettings();
@@ -50,7 +50,7 @@ export function LocalizationArraysBrowserFixture() {
         onDownload={value => setLastAction(`download:${value.id}`)} onDelete={value => setLastAction(`delete:${value.id}`)} onPreview={value => setLastAction(`preview:${value.id}`)} onRename={value => setLastAction(`rename:${value.id}`)}
         onToggleSelection={() => undefined} onSelectAll={() => undefined} onClearSelection={() => undefined} onBulkDelete={() => undefined} onBulkDownload={() => undefined} onBulkMove={() => undefined}
         onKeepOffline={value => setLastAction(`keep:${value.id}`)} onRemoveOffline={value => setLastAction(`remove:${value.id}`)} onShare={value => setLastAction(`share:${value.id}`)} onCopyTelegramLink={value => setLastAction(`copy:${value.id}`)} /></div>
-        : <section data-copy-view>{view === 'privacy' ? <PrivacySettingsTab crashReportingEnabled={settings.crashReportingEnabled} onCrashReportingChange={() => updateSetting('crashReportingEnabled', !settings.crashReportingEnabled)} settings={settings} onSettingsChange={updateSettings} onSettingsSyncEnabledChange={enabled => updateSetting('telegramSettingsSyncEnabled', enabled)} />
+        : <section data-copy-view>{view === 'privacy' ? <PrivacySettingsTab settings={settings} onSettingsChange={updateSettings} onSettingsSyncEnabledChange={enabled => updateSetting('telegramSettingsSyncEnabled', enabled)} />
           : view === 'themes' ? <ThemesTab /> : <AdvancedSettingsTab onOpenApi={() => setLastAction('api')} onOpenWebDav={() => setLastAction('webdav')} onOpenProxy={() => setLastAction('proxy')} onOpenVpn={() => setLastAction('vpn')} />}</section>}
       <output data-last-action>{lastAction}</output>
     </main>

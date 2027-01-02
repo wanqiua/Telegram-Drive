@@ -243,14 +243,14 @@ export function ArchiveViewerModal({
         const destName = extractAllTargetFolderId === null ? t('common.saved_messages') : extractAllTargetName;
         if (wasCancelled) {
             if (done > 0) {
-                toast.info(`${done} extracted, cancelled — to ${destName}`);
+                toast.info(t('archive.extract_to') + ' ' + destName + ' · ' + done + ' · ' + t('activity.status_cancelled'));
             } else {
-                toast.info('Extract All cancelled');
+                toast.info(t('archive.extract_all') + ' · ' + t('activity.status_cancelled'));
             }
         } else if (failed === 0) {
-            toast.success(`${done} file${done !== 1 ? 's' : ''} extracted to ${destName}`);
+            toast.success(t('archive.extract_to') + ' ' + destName + ' · ' + done + ' · ' + t('common.done'));
         } else {
-            toast.warning(`${done} extracted, ${failed} failed — to ${destName}`);
+            toast.warning(t('archive.extract_to') + ' ' + destName + ' · ' + t('common.done') + ': ' + done + ' · ' + t('activity.status_failed') + ': ' + failed);
         }
     };
 
@@ -346,7 +346,7 @@ export function ArchiveViewerModal({
                 ref={panelRef}
                 role="dialog"
                 aria-modal="true"
-                aria-label={`Archive contents: ${sanitizeDisplayName(file.name)}`}
+                aria-label={t('archive.extract') + ' ' + sanitizeDisplayName(file.name)}
                 tabIndex={-1}
                 className="quiet-raised flex max-h-[82vh] w-[min(640px,calc(100vw-2rem))] flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150"
                 onClick={e => e.stopPropagation()}
@@ -383,15 +383,15 @@ export function ArchiveViewerModal({
                             <div className="flex items-center gap-3 text-badge text-app-text-secondary">
                                 <span className="flex items-center gap-1">
                                     <File className="w-3 h-3" />
-                                    {fileCount} file{fileCount !== 1 ? 's' : ''}
+                                    {t('common.files')} {fileCount}
                                 </span>
                                 {dirCount > 0 && (
                                     <span className="flex items-center gap-1">
                                         <Folder className="w-3 h-3" />
-                                        {dirCount} folder{dirCount !== 1 ? 's' : ''}
+                                        {t('common.folders')} {dirCount}
                                     </span>
                                 )}
-                                <span>{formatBytes(totalSize)} total</span>
+                                <span>{t('common.size')} {formatBytes(totalSize)}</span>
                             </div>
 
                             {/* Extract All / Cancel button */}
@@ -409,10 +409,10 @@ export function ArchiveViewerModal({
                                             onClick={handleCancelExtractAll}
                                             disabled={extractAllCancelled}
                                             className="quiet-control flex h-7 items-center gap-1 bg-app-danger/10 px-2 text-badge font-medium text-app-danger disabled:opacity-40"
-                                            title="Cancel Extract All"
+                                            title={t('common.cancel')}
                                         >
                                             <Square className="w-3 h-3" />
-                                            <span>{extractAllCancelled ? 'Stopping...' : `Cancel (${extractAllDone}/${fileCount})`}</span>
+                                            <span>{t('common.cancel')} ({extractAllDone}/{fileCount})</span>
                                         </button>
                                     ) : (
                                         /* Extract All button + folder dropdown (idle) */
@@ -420,7 +420,7 @@ export function ArchiveViewerModal({
                                             <button
                                                 onClick={handleExtractAll}
                                                 className="quiet-control flex h-7 items-center gap-1 rounded-e-none bg-app-success/10 px-2 text-badge font-medium text-app-success"
-                                                title={`Extract all ${fileCount} files to ${extractAllTargetName}`}
+                                                title={t('archive.extract_all_to') + ' ' + extractAllTargetName}
                                             >
                                                 <Zap className="w-3 h-3" />
                                                 <span>{t('archive.extract_all')} ({fileCount})</span>
@@ -428,7 +428,7 @@ export function ArchiveViewerModal({
                                             <button
                                                 onClick={(e) => { e.stopPropagation(); setExtractAllFolderMenuOpen(o => !o); }}
                                                 className="quiet-control flex h-7 items-center rounded-s-none border-s border-app-success/20 bg-app-success/10 px-1.5 text-app-success"
-                                                title={`Bulk target: ${extractAllTargetName}`}
+                                                title={t('files.destination_folder') + ' ' + extractAllTargetName}
                                             >
                                                 <ChevronDown className={`w-2.5 h-2.5 transition-transform ${extractAllFolderMenuOpen ? 'rotate-180' : ''}`} />
                                             </button>
@@ -555,7 +555,7 @@ export function ArchiveViewerModal({
                                         ) : extractAllEntryStatuses.current.get(i) === 'done' ? (
                                             <div className="flex items-center gap-1 mt-1">
                                                 <CheckCircle className="w-3 h-3 text-emerald-500" />
-                                                <span className="text-[10px] text-emerald-600">Extracted</span>
+                                                <span className="text-[10px] text-emerald-600">{t('common.done')}</span>
                                             </div>
                                         ) : extractAllEntryStatuses.current.get(i) === 'failed' ? (
                                             <div className="flex items-center gap-1 mt-1">
@@ -588,12 +588,12 @@ export function ArchiveViewerModal({
                                                 </p>
                                                 {entry.compressed_size !== entry.size && (
                                                     <p className="text-[10px] text-telegram-subtext/60 font-mono">
-                                                        {formatBytes(entry.compressed_size)} compressed
+                                                        {formatBytes(entry.compressed_size)} · {t('common.size')}
                                                     </p>
                                                 )}
                                             </>
                                         ) : (
-                                            <p className="text-[10px] text-telegram-subtext/60">folder</p>
+                                            <p className="text-[10px] text-telegram-subtext/60">{t('common.folders')}</p>
                                         )}
                                     </div>
                                 </div>
@@ -712,16 +712,16 @@ function ExtractButton({ file, activeFolderId, folders, entryIndex, entryName, e
             });
 
             const destName = targetFolderId === null ? t('common.saved_messages') : targetFolderName;
-            toast.success(`"${sanitizeDisplayName(entryName)}" extracted to ${destName}`);
+            toast.success(t('archive.extract_to') + ' ' + destName + ' · ' + sanitizeDisplayName(entryName));
 
             // Refresh the file list for the target folder (debounced)
             onCacheInvalidate(targetFolderId);
         } catch (e) {
             const msg = String(e);
             if (msg.includes('cancelled') || msg.includes('canceled')) {
-                toast.info('Extract cancelled');
+                toast.info(t('archive.extract') + ' · ' + t('activity.status_cancelled'));
             } else {
-                toast.error(`Failed: ${msg}`);
+                toast.error(userFacingError(e, t));
             }
         } finally {
             unlistenRef.current?.();
@@ -741,7 +741,7 @@ function ExtractButton({ file, activeFolderId, folders, entryIndex, entryName, e
     };
 
     const isBusy = extracting || uploading;
-    const label = extracting ? t('archive.extracting') : 'Uploading...';
+    const label = extracting ? t('archive.extracting') : t('activity.status_uploading');
     const progressPct = progress ? Math.min(progress.percent, 99) : 0;
     const showProgress = uploading && progress;
 
@@ -752,7 +752,7 @@ function ExtractButton({ file, activeFolderId, folders, entryIndex, entryName, e
                     onClick={handleExtract}
                     disabled={isBusy}
                     className="quiet-control flex h-7 items-center gap-1 rounded-e-none bg-app-selected px-2 text-badge font-medium text-app-accent opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 disabled:opacity-50"
-                    title={`Extract "${sanitizeDisplayName(entryName)}" (${formatBytes(entrySize)}) to ${targetFolderName}`}
+                    title={t('archive.extract_to') + ' ' + targetFolderName + ' · ' + sanitizeDisplayName(entryName) + ' · ' + formatBytes(entrySize)}
                 >
                     {isBusy ? (
                         <Loader2 className="w-3 h-3 animate-spin" />
@@ -767,7 +767,7 @@ function ExtractButton({ file, activeFolderId, folders, entryIndex, entryName, e
                     onClick={(e) => { e.stopPropagation(); setFolderMenuOpen(o => !o); }}
                     disabled={isBusy}
                     className="quiet-control flex h-7 items-center rounded-s-none border-s border-app-accent/20 bg-app-selected px-1.5 text-app-accent opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 disabled:opacity-50"
-                    title={`Target: ${targetFolderName}`}
+                    title={t('files.destination_folder') + ' ' + targetFolderName}
                 >
                     <ChevronDown className={`w-2.5 h-2.5 transition-transform ${folderMenuOpen ? 'rotate-180' : ''}`} />
                 </button>

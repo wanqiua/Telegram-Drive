@@ -6,18 +6,18 @@ import type { DesktopPlayback } from '../../../hooks/useDesktopPlayback';
 import { playbackTime } from '../../../services/playbackHistory';
 import { Select } from '../../ui/FormControls';
 
-export function PlaybackControls({ playback }: { playback: DesktopPlayback }) {
+export function PlaybackControls({ playback, detailsOnly = false, panelOnly = false }: { playback: DesktopPlayback; detailsOnly?: boolean; panelOnly?: boolean }) {
     const { t } = useTranslation();
     const [expanded, setExpanded] = useState(false);
     const [bookmarkLabel, setBookmarkLabel] = useState('');
     return <div className="playback-controls" onClick={event => event.stopPropagation()}>
-        <div className="playback-controls-row">
-            <div className="playback-control-group">
+        {!panelOnly && <div className="playback-controls-row">
+            {!detailsOnly && <div className="playback-control-group">
                 <button type="button" className="viewer-control playback-action" onClick={() => playback.skip(-10)} aria-label={t('playback.skip_back')}><SkipBack className="h-4 w-4" /><span>{t('playback.ten_seconds')}</span></button>
                 <button type="button" className="viewer-control playback-action" onClick={() => playback.skip(10)} aria-label={t('playback.skip_forward')}><span>{t('playback.ten_seconds')}</span><SkipForward className="h-4 w-4" /></button>
                 <span className="playback-time tabular-nums">{playbackTime(playback.positionMs)} / {playbackTime(playback.durationMs)}</span>
-            </div>
-            <div className="playback-control-group">
+            </div>}
+            {!detailsOnly && <div className="playback-control-group">
                 <label className="playback-field">{t('playback.speed')}
                     <span className="playback-select-wrap"><Select aria-label={t('playback.speed_label')} value={playback.speed} onChange={event => playback.setSpeed(Number(event.target.value))} className="playback-select">
                         {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map(speed => <option key={speed} value={speed}>{speed}×</option>)}
@@ -26,17 +26,17 @@ export function PlaybackControls({ playback }: { playback: DesktopPlayback }) {
                 <label className="playback-field playback-volume">{t('playback.volume')}
                     <input aria-label={t('playback.volume_label')} type="range" min={0} max={1} step={0.05} value={playback.volume} onChange={event => playback.setVolume(Number(event.target.value))} className="playback-volume-input" />
                 </label>
-            </div>
+            </div>}
             <div className="playback-control-group playback-actions">
                 <button type="button" className="viewer-control playback-action" disabled={!playback.historyAvailable} onClick={() => void playback.restart()} title={t('playback.restart_title')}><RotateCcw className="h-4 w-4" />{t('playback.restart')}</button>
                 <button type="button" className="viewer-control playback-action" disabled={!playback.historyAvailable || playback.completed} onClick={() => void playback.finish()}><Check className="h-4 w-4" />{t(playback.completed ? 'playback.finished' : 'playback.mark_finished')}</button>
                 <button type="button" className="viewer-control playback-action" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}><ChevronDown className={`h-4 w-4 ${expanded ? 'rotate-180' : ''}`} />{t('playback.details')}</button>
             </div>
-        </div>
+        </div>}
         {playback.loading && <p role="status" className="mt-2 text-center text-white/60">{t('playback.loading_position')}</p>}
         {playback.error && <p role="status" className="mt-2 text-center text-amber-200">{t(playback.error)}</p>}
         {playback.sleepRemaining > 0 && <p role="status" className="mt-2 text-center text-white/60">{t('playback.timer_remaining', { time: playbackTime(playback.sleepRemaining) })}</p>}
-        {expanded && <div className="playback-details">
+        {(panelOnly || expanded) && <div className="playback-details">
             <section aria-label={t('playback.bookmarks_label')} className="space-y-2">
                 <h3 className="flex items-center gap-2 font-medium"><Bookmark className="h-4 w-4" />{t('playback.bookmarks')}</h3>
                 <form className="flex gap-2" onSubmit={event => {

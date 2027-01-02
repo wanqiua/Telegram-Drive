@@ -52,6 +52,16 @@ if (-not $application) {
   throw "No Windows application executable was produced under $releaseDirectory."
 }
 
+$peBytes = [System.IO.File]::ReadAllBytes($application.FullName)
+$peOffset = [BitConverter]::ToInt32($peBytes, 0x3c)
+if ([BitConverter]::ToUInt16($peBytes, $peOffset + 24) -ne 0x20b) {
+  throw 'Expected a PE32+ Windows application.'
+}
+$stackReserve = [BitConverter]::ToUInt64($peBytes, $peOffset + 24 + 72)
+if ($stackReserve -lt 8MB) {
+  throw "Windows application stack reserve is too small for Telegram IPC: $stackReserve bytes."
+}
+
 $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio/Installer/vswhere.exe"
 if (-not (Test-Path $vswhere -PathType Leaf)) {
   throw "vswhere.exe is unavailable; cannot inspect Windows PE dependencies."

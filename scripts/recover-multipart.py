@@ -47,7 +47,13 @@ def pairs(items):
 
 
 def identity(info):
-    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    fields = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+    # On Windows, stat's creation-time representation can differ slightly
+    # between a path lookup and the already-open handle. File ID, volume, size,
+    # and modification time still identify the same input without that race.
+    if os.name != 'nt':
+        fields += (info.st_ctime_ns,)
+    return fields
 
 
 def open_regular(file):

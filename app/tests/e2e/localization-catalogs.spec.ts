@@ -1,40 +1,18 @@
 import {expect,test} from '@playwright/test';
-import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
-import {resolve,sep} from 'node:path';
-import {execFileSync} from 'node:child_process';
+import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 const appRoot=fileURLToPath(new URL('../..',import.meta.url));
 import {desktopFixture,nativeCalls} from './desktop-fixture';
 
 // Serve the actual production artifacts, not Vite's development JSON transform.
 // The native application boundary remains controlled by desktopFixture.
-test('all 24 built language catalogs load losslessly through the real application',async ({browser}, testInfo)=>{
+test('all 24 built language catalogs load losslessly through the real application',async ({browser,baseURL})=>{
   test.setTimeout(240_000);
-  const verifiedDist = process.env.TELEGRAM_DRIVE_E2E_DIST;
-  const dist = verifiedDist ? resolve(appRoot, verifiedDist) : testInfo.outputPath('production');
-  if (!verifiedDist) {
-    execFileSync(process.execPath, [resolve(appRoot, 'node_modules/vite/bin/vite.js'), 'build', '--outDir', dist], {
-      cwd: appRoot, timeout: 120_000, stdio: 'pipe',
-    });
-  }
-  await readFile(resolve(dist, 'index.html'));
-  const server=createServer(async(request,response)=>{
-    try {
-      const pathname=decodeURIComponent(new URL(request.url!,'http://localhost').pathname);
-      const file=resolve(dist,pathname==='/'?'index.html':'.'+pathname);
-      if(!file.startsWith(dist+sep)) {response.writeHead(403).end();return;}
-      const body=await readFile(file);
-      const extension=file.split('.').at(-1);
-      response.setHeader('Content-Type',({html:'text/html',js:'text/javascript',css:'text/css',json:'application/json',svg:'image/svg+xml'} as Record<string,string>)[extension!]??'application/octet-stream');
-      response.end(body);
-    } catch {response.writeHead(404).end();}
-  });
-  await new Promise<void>(done=>server.listen(0,'127.0.0.1',done));
-  const address=server.address();if(!address||typeof address==='string')throw new Error('Missing production server port');
-  const origin=`http://127.0.0.1:${address.port}`;
+  if (!baseURL || new URL(baseURL).port !== '4174') throw new Error('Language catalogs require the production-journeys project.');
+  const origin=baseURL;
   const languages=['en','ar','bn-BD','de','es','fa-IR','fil-PH','fr','hi','id','it','ja','ko','ms-MY','pl-PL','pt-BR','ru','th-TH','tr','uk-UA','ur-PK','vi','zh-CN','zh-TW'];
-  try {
+  {
     // A flat key table from an earlier release remains readable by the new loader.
     const compatibility = await browser.newContext();
     try {
@@ -44,9 +22,10 @@ test('all 24 built language catalogs load losslessly through the real applicatio
         const keys = current.groups.flatMap(([prefix, ...names]: string[]) => names.map(name => prefix ? `${prefix}.${name}` : name));
         await route.fulfill({ json: { format: 'td-keys-v2', id: current.id, keys, shared: current.shared } });
       });
-      await desktopFixture(page);
+      await desktopFixture(page, { settings: { showExistingFolderTip: true } });
       await page.goto(origin);
       await expect(page.getByRole('button', { name: 'Preferences', exact: true })).toBeVisible();
+      await page.getByRole('button', { name: 'Create Folder', exact: true }).click();
       await expect(page.locator('summary', { hasText: 'Use an existing Telegram channel' })).toBeVisible();
     } finally {
       await compatibility.close();
@@ -56,15 +35,13 @@ test('all 24 built language catalogs load losslessly through the real applicatio
       let release!:()=>void;const gate=new Promise<void>(done=>{release=done;});let requested=false;
       try {
         await page.route(delayed,async route=>{requested=true;await gate;await route.continue();});
-        await desktopFixture(page,{holdSupporter:true});await page.goto(origin);
+        await desktopFixture(page);await page.goto(origin);
         await expect.poll(()=>requested).toBe(true);
         await expect(page.locator('[data-language-bootstrap="loading"]')).toBeVisible();
-        expect(await nativeCalls(page,'cmd_get_supporter_status')).toHaveLength(0);
         await expect(page.locator('iframe')).toHaveCount(0);
         release();
-        await expect(page.getByText('Checking sponsor access',{exact:true})).toBeVisible();
+        await expect(page.getByRole('button',{name:'Preferences',exact:true})).toBeVisible();
         await expect(page.locator('iframe')).toHaveCount(0);
-        await page.evaluate(()=>(window as any).__desktopTest.releaseSupporter());
         await expect(page.getByRole('button',{name:'Preferences',exact:true})).toBeVisible();
         await expect(page.locator('[data-language-bootstrap]')).toHaveCount(0);
       } finally {release();await context.close();}
@@ -76,7 +53,6 @@ test('all 24 built language catalogs load losslessly through the real applicatio
         await desktopFixture(page);await page.goto(origin);
         const error=page.locator('[data-language-bootstrap="error"]');await expect(error).toBeVisible();
         await expect(error).not.toContainText('common.');
-        expect(await nativeCalls(page,'cmd_get_supporter_status')).toHaveLength(0);
         await page.unroute(broken.pattern);await error.getByRole('button',{name:'Retry',exact:true}).click();
         await expect(page.getByRole('button',{name:'Preferences',exact:true})).toBeVisible();
         await expect(page.locator('iframe')).toHaveCount(0);
@@ -91,7 +67,6 @@ test('all 24 built language catalogs load losslessly through the real applicatio
         await desktopFixture(page);await page.goto(origin);await expect.poll(()=>requested).toBe(true);
         const error=page.locator('[data-language-bootstrap="error"]');await expect(error).toBeVisible({timeout:10_000});
         release();await page.waitForLoadState('networkidle');await expect(error).toBeVisible();
-        expect(await nativeCalls(page,'cmd_get_supporter_status')).toHaveLength(0);
         await page.unroute(resource);await error.getByRole('button',{name:'Retry',exact:true}).click();
         await expect(page.getByRole('button',{name:'Preferences',exact:true})).toBeVisible();
       } finally {release();await context.close();}
@@ -155,5 +130,5 @@ test('all 24 built language catalogs load losslessly through the real applicatio
       await expect(page.getByRole('button',{name:arabic.common.preferences,exact:true})).toBeVisible();
       await expect.poll(async()=>{const calls=await nativeCalls(page,'cmd_set_native_language');return calls.at(-1)?.args.language;}).toBe('ar');
     } finally {await context.close();}
-  } finally {await new Promise<void>((done,reject)=>server.close(error=>error?reject(error):done()));}
+  }
 });

@@ -9,6 +9,10 @@ use crate::{
 };
 use tauri::Manager;
 pub(crate) struct LiveSource(pub(crate) tauri::AppHandle);
+#[cfg(feature = "native-e2e")]
+pub(crate) struct FixtureDiscovery {
+    pub folders: Vec<crate::models::FolderMetadata>,
+}
 fn requested_folder(folder: Option<&str>) -> Result<Option<Option<i64>>, String> {
     match folder {
         None => Ok(None),
@@ -170,22 +174,33 @@ impl Source for LiveSource {
                 )
                 .await;
             }
-            let discovered =
-                match crate::api_catalog::discover_folders(account, &client, state.inner()).await {
-                    Ok(folders) => folders,
-                    Err(error) => {
-                        account.validate()?;
-                        if matches!(error, crate::api_catalog::CatalogError::Account(_)) {
-                            return Err(format!("ACCOUNT_CHANGED: {error:?}"));
-                        }
-                        return offline_snapshot(
-                            account,
-                            folder,
-                            crypto.current_credential().ok().map(|(id, _)| id),
-                        )
-                        .await;
+            let discovery = crate::api_catalog::discover_folders(account, &client, state.inner());
+            #[cfg(feature = "native-e2e")]
+            let discovery = async {
+                if let Some(fixture) = self.0.try_state::<FixtureDiscovery>() {
+                    account
+                        .validate()
+                        .map_err(crate::api_catalog::CatalogError::Account)?;
+                    Ok(fixture.folders.clone())
+                } else {
+                    discovery.await
+                }
+            };
+            let discovered = match discovery.await {
+                Ok(folders) => folders,
+                Err(error) => {
+                    account.validate()?;
+                    if matches!(error, crate::api_catalog::CatalogError::Account(_)) {
+                        return Err(format!("ACCOUNT_CHANGED: {error:?}"));
                     }
-                };
+                    return offline_snapshot(
+                        account,
+                        folder,
+                        crypto.current_credential().ok().map(|(id, _)| id),
+                    )
+                    .await;
+                }
+            };
             let folder_ids: Vec<_> = discovered.iter().map(|folder| folder.id).collect();
             let scope = account.clone();
             let catalog = discovered.clone();
@@ -235,50 +250,82 @@ impl Source for LiveSource {
                 }
                 complete &= listing.complete;
                 let mut reader = InventoryMetadataReader::new(account, &client, folder, key);
-                let mut folder_rows = Vec::new();
-                let mut candidate_bytes = 0usize;
-                for message in listing.rows.iter() {
-                    account.validate()?;
-                    if let Some(session) = session {
-                        crypto
-                            .with_current_session(session, || ())
-                            .map_err(|_| "VAULT_LOCKED: Search credential changed")?;
-                    }
-                    let file_key =
-                        crate::workspace::store::file_key(folder, i64::from(message.id()));
-                    if let Some(file) = reader.read(message, (false, false)).await? {
-                        let row = WorkspaceFile {
-                            key: file_key,
-                            folder_name: name.clone(),
-                            tags: Vec::new(),
-                            collection_ids: Vec::new(),
-                            file,
-                        };
-                        candidate_bytes =
-                            candidate_bytes.saturating_add(local_search::row_bytes(&row));
-                        folder_rows.push(row);
-                        if rows.len() + folder_rows.len() > 100_000
-                            || text_bytes.saturating_add(candidate_bytes) > 32 * 1024 * 1024
-                        {
-                            complete = false;
-                            break;
+                let attempted = async {
+                    let mut folder_rows = Vec::new();
+                    let mut candidate_bytes = 0usize;
+                    #[cfg(desktop)]
+                    let split_plan = crate::media_split::plan_account_split_groups(
+                        &listing.rows,
+                        account,
+                        folder,
+                    )?;
+                    for message in listing.rows.iter() {
+                        account.validate()?;
+                        #[cfg(desktop)]
+                        if split_plan.secondary_ids.contains(&message.id()) {
+                            continue;
+                        }
+                        if let Some(session) = session {
+                            crypto
+                                .with_current_session(session, || ())
+                                .map_err(|_| "VAULT_LOCKED: Search credential changed")?;
+                        }
+                        let file_key =
+                            crate::workspace::store::file_key(folder, i64::from(message.id()));
+                        if let Some(file) = reader.read(message, (false, false)).await? {
+                            #[cfg(desktop)]
+                            let mut file = file;
+                            #[cfg(desktop)]
+                            if let Some(group) = split_plan.primary_map.get(&message.id()) {
+                                file.name = group.display_name.clone();
+                                file.size = group.total_size;
+                                file.part_count = Some(group.metadata.parts.len());
+                                file.split_media = Some(group.metadata.clone());
+                            }
+                            let row = WorkspaceFile {
+                                key: file_key,
+                                folder_name: name.clone(),
+                                tags: Vec::new(),
+                                collection_ids: Vec::new(),
+                                file,
+                            };
+                            candidate_bytes =
+                                candidate_bytes.saturating_add(local_search::row_bytes(&row));
+                            folder_rows.push(row);
+                            if rows.len() + folder_rows.len() > 100_000
+                                || text_bytes.saturating_add(candidate_bytes) > 32 * 1024 * 1024
+                            {
+                                complete = false;
+                                break;
+                            }
                         }
                     }
+                    let scope = account.clone();
+                    tokio::task::spawn_blocking(move || {
+                        scope.validate()?;
+                        let store = Store::open(&scope.root, scope.owner)?;
+                        let folder_complete =
+                            append_search_folder(&mut rows, folder_rows, &store, &mut text_bytes)?;
+                        Ok::<_, String>((rows, text_bytes, folder_complete))
+                    })
+                    .await
+                    .map_err(|error| error.to_string())?
                 }
-                let scope = account.clone();
-                let assembled = tokio::task::spawn_blocking(move || {
-                    scope.validate()?;
-                    let store = Store::open(&scope.root, scope.owner)?;
-                    let folder_complete =
-                        append_search_folder(&mut rows, folder_rows, &store, &mut text_bytes)?;
-                    Ok::<_, String>((rows, text_bytes, folder_complete))
-                })
-                .await
-                .map_err(|error| error.to_string())??;
+                .await;
+                let assembled = match attempted {
+                    Ok(assembled) => assembled,
+                    Err(error) => {
+                        // A failed folder snapshot cannot undo tags imported
+                        // by earlier rows. Flush their keys under the same
+                        // ticket/account fence, keeping the original error.
+                        let _ = reader.emit_tag_changes(&self.0, &listing.ticket);
+                        return Err(error);
+                    }
+                };
                 rows = assembled.0;
                 text_bytes = assembled.1;
                 complete &= assembled.2;
-                listing.ticket.validate(account)?;
+                reader.emit_tag_changes(&self.0, &listing.ticket)?;
                 inventory.push(listing.generation);
             }
             account.validate()?;
@@ -305,6 +352,11 @@ pub(crate) async fn with_app(
     query: Query,
 ) -> Result<Reply, String> {
     let root = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    #[cfg(feature = "native-e2e")]
+    let root = app
+        .try_state::<crate::file_tags::FixtureTags>()
+        .map(|fixture| fixture.root.clone())
+        .unwrap_or(root);
     let account = AccountGuard::open(&root, owner)?;
     let crypto = app.state::<CryptoState>().inner().clone();
     local_search::search(account, crypto, query, &LiveSource(app)).await

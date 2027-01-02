@@ -49,6 +49,13 @@ function mergeStoredSettings(defaults: Settings, stored?: Partial<Settings> | nu
   merged.strictUploadOrder = stored?.strictUploadOrder === true;
   merged.showExistingFolderTip = stored?.showExistingFolderTip !== false;
   if ((merged.proxyType as string) === 'mtproto') merged.proxyType = 'socks5';
+  if (stored?.proxyHost && !stored.proxyType) {
+    merged.proxyType = 'socks5';
+  }
+  if (stored?.proxyEnabled === false && !stored.proxyHost && stored.proxyType !== 'system') {
+    merged.proxyEnabled = true;
+    merged.proxyType = 'system';
+  }
   if (!['ask', 'standard', 'encrypted'].includes(merged.uploadProtectionPreference)) {
     merged.uploadProtectionPreference = 'ask';
   }

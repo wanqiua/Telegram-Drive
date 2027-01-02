@@ -493,6 +493,12 @@ pub async fn cmd_clean_preview_cache(app_handle: tauri::AppHandle) -> Result<(),
 
 #[tauri::command]
 pub async fn cmd_clean_cache(app_handle: tauri::AppHandle) -> Result<(), String> {
+    #[cfg(desktop)]
+    {
+        let account = preview_account(&app_handle)?;
+        crate::media_hls::clear_account(&account, None).await?;
+        crate::media_virtual::clear_account(&account, None).await?;
+    }
     cmd_clean_preview_cache(app_handle.clone()).await?;
     let data = app_handle
         .path()

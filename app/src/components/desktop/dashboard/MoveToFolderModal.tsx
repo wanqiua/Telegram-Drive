@@ -10,16 +10,17 @@ interface MoveToFolderModalProps {
     onClose: () => void;
     onSelect: (id: number | null, copy?: boolean) => void;
     canCopy?: boolean;
-    activeFolderId: number | null;
-    multipleSources?: boolean;
+    sourceFolders: ReadonlySet<number | null>;
     fileName?: string;
 }
 
-export function MoveToFolderModal({ folders, onClose, onSelect, activeFolderId, fileName, canCopy, multipleSources = false }: MoveToFolderModalProps) {
+export function MoveToFolderModal({ folders, onClose, onSelect, sourceFolders, fileName, canCopy }: MoveToFolderModalProps) {
     const { t } = useTranslation();
     const [copy, setCopy] = useState(false);
     const panelRef = useRef<HTMLDivElement>(null);
     useModalFocus(panelRef, onClose);
+    const onlySource = sourceFolders.size === 1 ? sourceFolders.values().next().value : undefined;
+    const targets = folders.filter(folder => folder.id !== onlySource);
 
     return (
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-app-overlay p-4 backdrop-blur-sm" onClick={onClose}>
@@ -40,7 +41,7 @@ export function MoveToFolderModal({ folders, onClose, onSelect, activeFolderId, 
                     </div>
                 )}
                 <div className="flex-1 overflow-y-auto p-2 space-y-1">
-                    {(multipleSources || activeFolderId !== null) && (
+                    {onlySource !== null && (
                         <button
                             onClick={() => onSelect(null, copy)}
                             className="quiet-control flex w-full items-center gap-3 px-3 py-3 text-start text-sm text-app-text"
@@ -52,9 +53,7 @@ export function MoveToFolderModal({ folders, onClose, onSelect, activeFolderId, 
                         </button>
                     )}
 
-                    {folders.map(f => {
-                        if (!multipleSources && f.id === activeFolderId) return null;
-                        return (
+                    {targets.map(f => (
                             <button
                                 key={f.id}
                                 onClick={() => onSelect(f.id, copy)}
@@ -65,10 +64,9 @@ export function MoveToFolderModal({ folders, onClose, onSelect, activeFolderId, 
                                 </div>
                                 <span className="font-medium"><bdi dir="auto">{sanitizeDisplayName(f.name)}</bdi></span>
                             </button>
-                        )
-                    })}
+                    ))}
 
-                    {folders.length === 0 && activeFolderId === null && (
+                    {targets.length === 0 && onlySource === null && (
                         <div className="p-4 text-center text-xs text-telegram-subtext">{t('files.no_other_folders')}</div>
                     )}
                 </div>

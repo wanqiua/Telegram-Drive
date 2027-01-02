@@ -268,16 +268,17 @@ test('locking the vault closes a protected multipart player and removes the priv
     await page.route('http://localhost:14201/**', (route) => route.fulfill({ status: 503, body: '' }));
     await launch(page);
     await page.getByRole('group', { name: dual.name }).hover();
+    const popupPromise = page.waitForEvent('popup');
     await page.getByRole('button', { name: 'Preview ' + dual.name, exact: true }).click();
-    const close = page.getByRole('button', { name: 'Close media player', exact: true });
-    await expect(close.first()).toBeVisible();
+    const player = await popupPromise;
+    await expect(player.getByRole('button', { name: 'Close media player', exact: true })).toBeVisible();
     await page.evaluate((placeholder) => {
         const state = (window as any).__desktopTest;
         state.extraFiles[2] = { ...placeholder, id: 80, key: 'saved:80', name: 'Locked multipart file 80' };
         state.vaultLocked = true;
         state.emit('vault-locked', 'manual');
     }, locked);
-    await expect(close).toHaveCount(0);
+    await expect.poll(() => player.isClosed()).toBe(true);
     await expect(page.getByText(dual.name, { exact: true })).toHaveCount(0);
 });
 

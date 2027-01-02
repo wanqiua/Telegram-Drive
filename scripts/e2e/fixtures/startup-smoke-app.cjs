@@ -34,7 +34,7 @@ if (mode === 'launcher') {
     fs.mkdirSync(directory);
     let reported = directory;
     if (portable) {
-      fs.mkdirSync(path.join(directory, 'caches'));
+      if (mode !== 'portable-cold') fs.mkdirSync(path.join(directory, 'caches'));
       const alias = path.join(path.dirname(process.execPath), 'profile-alias');
       const destination = mode === 'portable-foreign' ? path.join(path.dirname(process.execPath), 'foreign-data') : directory;
       if (destination !== directory) fs.mkdirSync(destination);

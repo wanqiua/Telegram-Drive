@@ -6,13 +6,13 @@ async function openGallery(page: Page) {
   await page.evaluate(() => document.fonts.ready);
 }
 
-test('light comfortable LTR gallery', async ({ page }) => {
+test('light comfortable LTR gallery', { tag: '@dev-fixture' }, async ({ page }) => {
   await openGallery(page);
   await page.getByRole('group', { name: 'Theme preference' }).getByRole('button', { name: 'Light' }).click();
   await expect(page.locator('main[data-density="comfortable"]')).toHaveScreenshot('gallery-light-comfortable-ltr.png', { fullPage: true });
 });
 
-test('dark compact RTL gallery', async ({ page }) => {
+test('dark compact RTL gallery', { tag: '@dev-fixture' }, async ({ page }) => {
   await openGallery(page);
   await page.getByRole('group', { name: 'Theme preference' }).getByRole('button', { name: 'Dark' }).click();
   await page.getByRole('group', { name: 'Density' }).getByRole('button', { name: 'Compact' }).click();
@@ -20,14 +20,14 @@ test('dark compact RTL gallery', async ({ page }) => {
   await expect(page.locator('main[data-density="compact"]')).toHaveScreenshot('gallery-dark-compact-rtl.png', { fullPage: true });
 });
 
-test('focus treatment remains visible', async ({ page }) => {
+test('focus treatment remains visible', { tag: '@dev-fixture' }, async ({ page }) => {
   await openGallery(page);
   await page.keyboard.press('Tab');
   await expect(page.locator(':focus-visible')).toBeVisible();
   await expect(page.locator('main')).toHaveScreenshot('gallery-keyboard-focus.png', { fullPage: true });
 });
 
-test('Japanese CJK strings fit the narrow locale fixture', async ({ page }) => {
+test('Japanese CJK strings fit the narrow locale fixture', { tag: '@dev-fixture' }, async ({ page }) => {
   await page.goto('/?design-gallery&locale-stress');
   await expect(page.getByRole('heading', { name: 'Quiet Utility gallery' })).toBeVisible();
   await page.getByLabel('Audit language').selectOption('ja');
@@ -42,7 +42,7 @@ test('Japanese CJK strings fit the narrow locale fixture', async ({ page }) => {
   await expect(card).toHaveScreenshot('gallery-japanese-cjk.png', { maxDiffPixelRatio: 0.04 });
 });
 
-test('new regional language strings fit the narrow locale fixture', async ({ page }) => {
+test('new regional language strings fit the narrow locale fixture', { tag: '@dev-fixture' }, async ({ page }) => {
   await page.goto('/?design-gallery&locale-stress');
   await expect(page.getByRole('heading', { name: 'Quiet Utility gallery' })).toBeVisible();
   const card = page.getByTestId('localized-offline-card');
@@ -56,41 +56,7 @@ test('new regional language strings fit the narrow locale fixture', async ({ pag
   }
 });
 
-test('desktop sponsor card renders without external creative dependencies', async ({ page }) => {
-  await page.addInitScript(() => {
-    Object.assign(window, {
-      __TAURI_INTERNALS__: {
-        invoke: async (command: string) => {
-          if (command === 'cmd_get_supporter_status') return {
-            state: 'inactive', ad_free: false, message: '', terms_version: '2026-08-11',
-            terms_url: null, expires_at: null, offline_until: null, recovery_code_saved: false,
-          };
-          throw new Error(`Unexpected native command: ${command}`);
-        },
-      },
-    });
-  });
-  await page.goto('/?design-gallery&sponsor-preview');
-  await expect(page.getByRole('heading', { name: 'Sponsor placement preview' })).toBeVisible();
-
-  const banner = page.getByRole('complementary', { name: /Sponsored advertisement/ });
-  await expect(banner).toBeVisible();
-  await expect(banner).toContainText('A quick message from our sponsor');
-  await expect(banner).toContainText('Closes in 10s');
-
-  const layout = await banner.evaluate(element => ({
-    width: element.getBoundingClientRect().width,
-    fitsHorizontally: element.scrollWidth <= element.clientWidth,
-    fitsVertically: element.scrollHeight <= element.clientHeight,
-    hasIframe: element.querySelector('iframe') !== null,
-  }));
-  expect(layout.width).toBe(300);
-  expect(layout.fitsHorizontally).toBe(true);
-  expect(layout.fitsVertically).toBe(true);
-  expect(layout.hasIframe).toBe(false);
-});
-
-test('axe accessibility audit has no violation groups', async ({ page }) => {
+test('axe accessibility audit has no violation groups', { tag: '@dev-fixture' }, async ({ page }) => {
   await page.goto('/?design-gallery&a11y-audit');
   await expect(page.getByRole('heading', { name: 'Quiet Utility gallery' })).toBeVisible();
   await page.locator('html[data-axe-audit-status="complete"]').waitFor({ timeout: 15_000 });
@@ -101,7 +67,7 @@ test('axe accessibility audit has no violation groups', async ({ page }) => {
 });
 
 for (const fixture of ['auth', 'dashboard', 'settings', 'dialog', 'mobile']) {
-  test(`real ${fixture} screen passes axe`, async ({ page }) => {
+  test(`real ${fixture} screen passes axe`, { tag: '@dev-fixture' }, async ({ page }) => {
     await page.goto(`/?a11y-fixture=${fixture}&a11y-audit`);
     await page.locator(`html[data-a11y-fixture-ready="${fixture}"]`).waitFor({ timeout: 15_000 });
     await page.locator('html[data-axe-audit-status="complete"]').waitFor({ timeout: 15_000 });
@@ -112,7 +78,7 @@ for (const fixture of ['auth', 'dashboard', 'settings', 'dialog', 'mobile']) {
   });
 }
 
-test('settings dialog traps focus and closes with Escape', async ({ page }) => {
+test('settings dialog traps focus and closes with Escape', { tag: '@dev-fixture' }, async ({ page }) => {
   await page.goto('/?a11y-fixture=settings');
   const dialog = page.getByRole('dialog', { name: /Settings/i });
   await expect(dialog).toBeVisible();
@@ -122,7 +88,7 @@ test('settings dialog traps focus and closes with Escape', async ({ page }) => {
   await expect(dialog).toBeHidden();
 });
 
-test('share dialog retains a keyboard-operable close path', async ({ page }) => {
+test('share dialog retains a keyboard-operable close path', { tag: '@dev-fixture' }, async ({ page }) => {
   await page.goto('/?a11y-fixture=dialog');
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
@@ -132,7 +98,7 @@ test('share dialog retains a keyboard-operable close path', async ({ page }) => 
   await expect(dialog).toBeHidden();
 });
 
-test('mobile primary navigation is keyboard operable', async ({ page }) => {
+test('mobile primary navigation is keyboard operable', { tag: '@dev-fixture' }, async ({ page }) => {
   await page.goto('/?a11y-fixture=mobile');
   const navigation = page.getByRole('navigation', { name: 'Primary' });
   await expect(navigation).toBeVisible();

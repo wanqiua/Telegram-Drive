@@ -19,7 +19,7 @@ export default function WebDavSettingsTab({ openAccessInfo }: { openAccessInfo: 
                     <h3 className="text-sm font-semibold text-telegram-text">{t('settings.webdav_title')}</h3>
                     <p className="mt-1 text-xs leading-relaxed text-telegram-subtext">{t('settings.webdav_description')}</p>
                     <p className="mt-1 text-[11px] text-telegram-primary">{t('settings.webdav_local_only')}</p>
-                    <p className="mt-2 text-xs leading-relaxed text-telegram-subtext"><strong className="text-telegram-text">Use WebDAV, not SMB.</strong> Connect with the complete generated <code>/dav/&lt;token&gt;/</code> URL. Finder's Guest/anonymous login has no token and will show an empty location; no guest account is created.</p>
+                    <p className="mt-2 text-xs leading-relaxed text-telegram-subtext"><strong className="text-telegram-text">{t('settings.webdav_not_smb_title')}</strong> {t('settings.webdav_not_smb_body', { path: '/dav/<token>/' })}</p>
                 </div>
             </div>
             <button type="button" onClick={openAccessInfo} className="quiet-control flex w-full items-center justify-center gap-2 border border-app-border-subtle px-3 py-2 text-xs font-medium text-app-accent"><Info className="h-3.5 w-3.5" aria-hidden="true" />{t('access_copy.webdav_open')}</button>

@@ -1,9 +1,9 @@
 import { transferError } from '../../../services/transferError';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { RetryFailedUploadsButton } from '../../shared/RetryFailedUploadsButton';
 import { TransferSortControl } from '../../shared/TransferSortControl';
 import { sortTransfers, type TransferSortOrder } from '../../../services/transferSort';
-import { CheckCircle2, ChevronDown, ChevronUp, Download, Pause, Play, UploadCloud, X } from 'lucide-react';
+import { CheckCircle2, ChevronDown, Download, Pause, Play, Trash2, UploadCloud, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { DownloadItem, QueueItem, TelegramFolder } from '../../../types';
 import { formatBytes } from '../../../utils';
@@ -19,6 +19,9 @@ interface TransferCenterProps {
   onCancelUploads: () => void;
   onPauseUploads: () => void;
   onResumeUploads: () => void;
+  onPauseUpload?: (id: string) => void;
+  onResumeUpload?: (id: string) => void;
+  onRemoveUpload?: (id: string) => void;
   onCancelUpload: (id: string) => void;
   onRetryUpload: (id: string) => void;
   onRetryFailedUploads: () => void;
@@ -27,6 +30,9 @@ interface TransferCenterProps {
   onCancelDownloads: () => void;
   onPauseDownloads: () => void;
   onResumeDownloads: () => void;
+  onPauseDownload?: (id: string) => void;
+  onResumeDownload?: (id: string) => void;
+  onRemoveDownload?: (id: string) => void;
   onCancelDownload: (id: string) => void;
   onRetryDownload: (id: string) => void;
 }
@@ -35,6 +41,18 @@ type TransferStatus = QueueItem['status'] | DownloadItem['status'];
 
 function canCancelTransfer(item: QueueItem | DownloadItem) {
   return !['success', 'error', 'cancelled'].includes(item.status);
+}
+
+function canPauseTransfer(item: QueueItem | DownloadItem) {
+  return ['pending', 'waiting_for_network', 'cooldown', 'uploading', 'downloading', 'encrypting', 'decrypting', 'verifying'].includes(item.status);
+}
+
+function isTerminalTransfer(item: QueueItem | DownloadItem) {
+  return ['success', 'error', 'cancelled'].includes(item.status);
+}
+
+function isLiveOrActionable(item: QueueItem | DownloadItem) {
+  return !['success', 'cancelled'].includes(item.status);
 }
 
 function QueuePlaybackAction({ paused = false, direction, onClick, header = false }: {
@@ -116,6 +134,9 @@ function TransferRow({
   item,
   direction,
   folders,
+  onPause,
+  onResume,
+  onRemove,
   onCancel,
   onRetry,
   retryBusy = false,
@@ -123,6 +144,9 @@ function TransferRow({
   item: QueueItem | DownloadItem;
   direction: 'upload' | 'download';
   folders: TelegramFolder[];
+  onPause?: () => void;
+  onResume?: () => void;
+  onRemove?: () => void;
   onCancel: () => void;
   onRetry: () => void;
   retryBusy?: boolean;
@@ -132,14 +156,17 @@ function TransferRow({
   const retryable = ['error', 'cancelled', 'waiting_for_unlock'].includes(item.status);
   const retryLabel = t(item.status === 'waiting_for_unlock' ? 'protection_labels.provide_credentials' : 'activity.retry');
   const cancellable = canCancelTransfer(item);
+  const pausable = canPauseTransfer(item);
+  const resumable = item.status === 'paused';
+  const removable = isTerminalTransfer(item);
   const destination = item.folderId === null
     ? t('common.saved_messages')
     : folders.find(folder => folder.id === item.folderId)?.name;
   const protection = 'filename' in item ? item.protectionMode : item.protection?.mode;
   const protectionLabel = t(`settings.encryption_mode_${['vault', 'passphrase', 'vault_and_passphrase'].includes(protection || '') ? protection : 'standard'}`);
   const active = isTransferStage(item.status);
-  const speed = active && item.speedBytesPerSec && item.speedBytesPerSec > 0
-    ? formatBytes(item.speedBytesPerSec)
+  const speed = active || ['pending', 'waiting_for_network', 'cooldown'].includes(item.status)
+    ? (item.speedBytesPerSec && item.speedBytesPerSec > 0 ? formatBytes(item.speedBytesPerSec) : '0 B')
     : null;
 
   return (
@@ -152,13 +179,16 @@ function TransferRow({
           <p className="truncate text-ui font-medium text-app-text" title={name}>{name}</p>
           <div className="mt-1 flex flex-wrap items-center gap-2">
             <Badge tone={isSkipped(item) ? 'neutral' : statusTone(item.status)}>{t(isSkipped(item) ? 'downloadCollision.skipped' : statusKey(item.status))}</Badge>
-            {speed && <span className="text-metadata tabular-nums text-app-text-secondary">{speed}/s</span>}
+            {speed !== null && <span data-testid="transfer-speed" className="min-w-20 text-metadata tabular-nums text-app-text-secondary">{speed}/s</span>}
           </div>
           {(item.error || item.errorCategory) && <p className="mt-1 break-words text-metadata text-app-danger" role={item.status === 'error' ? 'alert' : 'status'}>{transferError(item, t)}</p>}
         </div>
         <div className="flex shrink-0 items-center gap-1">
           {retryable && <Button size="sm" variant="primary" disabled={retryBusy} aria-label={`${retryLabel}: ${name}`} onClick={onRetry}>{retryLabel}</Button>}
+          {pausable && onPause && <IconButton size="sm" label={`${t('activity.pause')} ${name}`} onClick={onPause}><Pause className="h-4 w-4" aria-hidden="true" /></IconButton>}
+          {resumable && onResume && <IconButton size="sm" label={`${t('activity.resume')} ${name}`} onClick={onResume}><Play className="h-4 w-4" aria-hidden="true" /></IconButton>}
           {cancellable && <IconButton size="sm" label={`${t('activity.cancel')} ${name}`} tone="danger" onClick={onCancel}><X className="h-4 w-4" aria-hidden="true" /></IconButton>}
+          {removable && onRemove && <IconButton size="sm" label={`${t('common.delete')} ${name}`} tone="danger" onClick={onRemove}><Trash2 className="h-4 w-4" aria-hidden="true" /></IconButton>}
         </div>
       </div>
       <TransferProgress item={item} label={name} />
@@ -187,6 +217,9 @@ function TransferQueueSection({
   onResume,
   onCancelAll,
   onClear,
+  onPauseItem,
+  onResumeItem,
+  onRemoveItem,
   onCancel,
   onRetry,
   onRetryFailed,
@@ -200,6 +233,9 @@ function TransferQueueSection({
   onResume: () => void;
   onCancelAll: () => void;
   onClear: () => void;
+  onPauseItem?: (id: string) => void;
+  onResumeItem?: (id: string) => void;
+  onRemoveItem?: (id: string) => void;
   onCancel: (id: string) => void;
   onRetry: (id: string) => void;
   onRetryFailed?: () => void;
@@ -227,7 +263,7 @@ function TransferQueueSection({
       </header>
       {items.length === 0
         ? <p className="px-4 py-5 text-center text-sm text-app-text-secondary">{t('activity.empty')}</p>
-        : items.map(item => <TransferRow key={item.id} item={item} direction={direction} folders={folders} onCancel={() => onCancel(item.id)} onRetry={() => onRetry(item.id)} retryBusy={retryBusy} />)}
+        : items.map(item => <TransferRow key={item.id} item={item} direction={direction} folders={folders} onPause={onPauseItem ? () => onPauseItem(item.id) : undefined} onResume={onResumeItem ? () => onResumeItem(item.id) : undefined} onRemove={onRemoveItem ? () => onRemoveItem(item.id) : undefined} onCancel={() => onCancel(item.id)} onRetry={() => onRetry(item.id)} retryBusy={retryBusy} />)}
     </section>
   );
 }
@@ -241,6 +277,9 @@ export function TransferCenter({
   onCancelUploads,
   onPauseUploads,
   onResumeUploads,
+  onPauseUpload,
+  onResumeUpload,
+  onRemoveUpload,
   onCancelUpload,
   onRetryUpload,
   onRetryFailedUploads,
@@ -249,17 +288,27 @@ export function TransferCenter({
   onCancelDownloads,
   onPauseDownloads,
   onResumeDownloads,
+  onPauseDownload,
+  onResumeDownload,
+  onRemoveDownload,
   onCancelDownload,
   onRetryDownload,
 }: TransferCenterProps) {
   const { t } = useTranslation();
-  const [expanded, setExpanded] = useState(true);
+  const items = useMemo(() => [...uploads, ...downloads], [uploads, downloads]);
+  const liveCount = useMemo(() => items.filter(isLiveOrActionable).length, [items]);
+  const [expanded, setExpanded] = useState(() => openRequest > 0 || liveCount > 0);
+  const prevLiveCount = useRef(liveCount);
   const [sortOrder, setSortOrder] = useState<TransferSortOrder>('oldest');
   const sortedUploads = useMemo(() => sortTransfers(uploads, sortOrder), [uploads, sortOrder]);
   const sortedDownloads = useMemo(() => sortTransfers(downloads, sortOrder), [downloads, sortOrder]);
   useEffect(() => {
     if (openRequest > 0) setExpanded(true);
   }, [openRequest]);
+  useEffect(() => {
+    if (liveCount > 0 && prevLiveCount.current === 0) setExpanded(true);
+    prevLiveCount.current = liveCount;
+  }, [liveCount]);
   if (uploads.length === 0 && downloads.length === 0) return null;
 
   const activeUploads = uploads.filter(item => item.status === 'pending' || isTransferStage(item.status)).length;
@@ -268,64 +317,103 @@ export function TransferCenter({
   const pausedUploads = uploads.filter(item => item.status === 'paused').length;
   const pausedDownloads = downloads.filter(item => item.status === 'paused').length;
   const pausedCount = pausedUploads + pausedDownloads;
-  const items = [...uploads, ...downloads];
   const attentionCount = items.filter(item => ['error', 'waiting_for_unlock'].includes(item.status)).length;
-  const aggregateSpeed = items
+  const sumSpeed = (queue: (QueueItem | DownloadItem)[]) => queue
     .filter(item => isTransferStage(item.status))
-    .reduce((sum, item) => sum + (item.speedBytesPerSec || 0), 0);
+    .reduce((sum, item) => sum + (Number.isFinite(item.speedBytesPerSec) ? Math.max(0, item.speedBytesPerSec ?? 0) : 0), 0);
+  const uploadSpeed = sumSpeed(uploads);
+  const downloadSpeed = sumSpeed(downloads);
   const completedCount = items.filter(item => item.status === 'success' && !isSkipped(item)).length;
   const skippedCount = items.filter(isSkipped).length;
+  const cancelledCount = items.filter(item => item.status === 'cancelled').length;
   const allComplete = completedCount === items.length;
   const counts = [
     [t('activity.in_progress'), activeCount],
     [t('activity.attention'), attentionCount],
     [t('activity.status_paused'), pausedCount],
     [t('activity.status_waiting_for_network'), items.filter(item => item.status === 'waiting_for_network').length],
-    [t('activity.status_cooldown'), downloads.filter(item => item.status === 'cooldown').length],
+    [t('activity.status_cooldown'), items.filter(item => item.status === 'cooldown').length],
     [t('activity.status_completed'), completedCount],
     [t('downloadCollision.skipped'), skippedCount],
-    [t('activity.status_cancelled'), items.filter(item => item.status === 'cancelled').length],
+    [t('activity.status_cancelled'), cancelledCount],
   ] as const;
   const summary = counts.filter(([, count]) => count > 0).map(([label, count]) => `${label}: ${count}`).join(' · ')
-    + (aggregateSpeed > 0 ? ` · ${formatBytes(aggregateSpeed)}/s` : '');
+    + ` · ↑ ${formatBytes(uploadSpeed)}/s · ↓ ${formatBytes(downloadSpeed)}/s`;
+
+  const dotClass = activeCount > 0
+    ? 'bg-app-accent animate-pulse motion-reduce:animate-none'
+    : attentionCount > 0
+      ? 'bg-app-danger'
+      : pausedCount > 0
+        ? 'bg-app-warning'
+        : allComplete
+          ? 'bg-app-success'
+          : 'bg-app-text-tertiary';
+
+  const pillLabel = activeCount > 0
+    ? `${activeUploads > 0 ? `↑ ${formatBytes(uploadSpeed)}/s` : `↓ ${formatBytes(downloadSpeed)}/s`} · ${activeCount}`
+    : attentionCount > 0
+      ? `${t('activity.attention')}: ${attentionCount}`
+      : pausedCount > 0
+        ? `${t('activity.status_paused')}: ${pausedCount}`
+        : allComplete
+          ? `${t('activity.status_completed')}: ${completedCount}`
+          : cancelledCount > 0
+            ? `${t('activity.status_cancelled')}: ${cancelledCount}`
+            : t('common.transfers');
 
   return (
-    <aside data-testid="transfer-center" data-ui-motion onKeyDown={stopControlShortcuts} className={`quiet-raised ui-enter fixed bottom-4 end-4 z-50 flex max-h-[min(560px,calc(100dvh-12rem))] flex-col overflow-hidden ${expanded ? 'w-[min(600px,calc(100vw-2rem))]' : 'w-[min(360px,calc(100vw-2rem))]'}`} aria-label={t('activity.title')}>
-      <header className="flex shrink-0 flex-wrap items-center gap-3 border-b border-app-border-subtle px-4 py-3">
-        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-control bg-app-selected text-app-accent" aria-hidden="true"><UploadCloud className="h-4 w-4" /></div>
-        <div className="min-w-0 flex-1">
-          <h2 className="text-base font-semibold text-app-text">{t('common.transfers')}</h2>
-          <p className="truncate text-metadata text-app-text-secondary" title={summary}>{summary}</p>
-        </div>
-        {expanded && uploads.some(item => canCancelTransfer(item) && item.status !== 'paused') && <QueuePlaybackAction direction="upload" onClick={onPauseUploads} header />}
-        {expanded && pausedUploads > 0 && <QueuePlaybackAction direction="upload" onClick={onResumeUploads} paused header />}
-        <IconButton
-          size="sm"
-          label={`${expanded ? t('common.close') : t('files.open')} ${t('common.transfers')}`}
-          aria-expanded={expanded}
-          aria-controls={expanded ? 'desktop-transfer-details' : undefined}
-          onClick={() => setExpanded(value => !value)}
-        >
-          {expanded ? <ChevronDown className="h-4 w-4" /> : <ChevronUp className="h-4 w-4" />}
-        </IconButton>
-      </header>
+    <aside data-testid="transfer-center" data-ui-motion onKeyDown={stopControlShortcuts} className="relative flex shrink-0 items-center" aria-label={t('activity.title')}>
+      <button
+        type="button"
+        className="transfer-pill quiet-control flex h-[30px] items-center gap-1.5 border border-app-border bg-app-surface px-2.5 text-badge font-medium text-app-text hover:border-app-border-strong"
+        data-active={expanded || activeCount > 0 ? 'true' : undefined}
+        aria-label={expanded ? t('common.transfers') : `${t('files.open')} ${t('common.transfers')}`}
+        aria-expanded={expanded}
+        aria-controls={expanded ? 'desktop-transfer-details' : undefined}
+        title={summary}
+        onClick={() => setExpanded(value => !value)}
+      >
+        <span className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`} aria-hidden="true" />
+        <span className="max-w-[160px] truncate tabular-nums">{pillLabel}</span>
+        <ChevronDown className={`h-3.5 w-3.5 shrink-0 text-app-text-tertiary transition-transform ${expanded ? 'rotate-180' : ''}`} aria-hidden="true" />
+      </button>
 
       {expanded && (
-        <div className="flex shrink-0 justify-end border-b border-app-border-subtle px-4 py-2">
-          <TransferSortControl value={sortOrder} onChange={setSortOrder} />
-        </div>
-      )}
-
-      {expanded && (
-        <div id="desktop-transfer-details" data-ui-motion className="ui-enter min-h-0 flex-1 overflow-y-auto">
-          {uploads.length > 0 && <TransferQueueSection direction="upload" items={sortedUploads} paused={pausedUploads} folders={folders} onPause={onPauseUploads} onResume={onResumeUploads} onCancelAll={onCancelUploads} onClear={onClearUploads} onCancel={onCancelUpload} onRetry={onRetryUpload} onRetryFailed={onRetryFailedUploads} retryBusy={retryingFailedUploads} />}
-          {downloads.length > 0 && <TransferQueueSection direction="download" items={sortedDownloads} paused={pausedDownloads} folders={folders} onPause={onPauseDownloads} onResume={onResumeDownloads} onCancelAll={onCancelDownloads} onClear={onClearDownloads} onCancel={onCancelDownload} onRetry={onRetryDownload} />}
-          {allComplete && (
-            <div className="flex items-center gap-3 border-t border-app-border-subtle px-4 py-3 text-sm" role="status">
-              <CheckCircle2 className="h-5 w-5 shrink-0 text-app-success" aria-hidden="true" />
-              <span className="font-medium text-app-text">{t('activity.status_completed')}</span>
+        <div className="transfer-popover quiet-raised ui-enter absolute end-0 top-full z-50 mt-2 flex max-h-[min(520px,calc(100dvh-5.5rem))] w-[min(560px,calc(100vw-2rem))] flex-col overflow-hidden">
+          <header className="flex shrink-0 flex-wrap items-center gap-3 border-b border-app-border-subtle px-4 py-3">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-control bg-app-selected text-app-accent" aria-hidden="true"><UploadCloud className="h-4 w-4" /></div>
+            <div className="min-w-0 flex-1">
+              <h2 className="text-sm font-semibold text-app-text">{t('common.transfers')}</h2>
+              <p className="truncate text-metadata text-app-text-secondary" title={summary}>{summary}</p>
             </div>
-          )}
+            {uploads.some(item => canCancelTransfer(item) && item.status !== 'paused') && <QueuePlaybackAction direction="upload" onClick={onPauseUploads} header />}
+            {pausedUploads > 0 && <QueuePlaybackAction direction="upload" onClick={onResumeUploads} paused header />}
+            <IconButton
+              size="sm"
+              label={`${t('common.close')} ${t('common.transfers')}`}
+              aria-expanded={expanded}
+              aria-controls="desktop-transfer-details"
+              onClick={() => setExpanded(false)}
+            >
+              <X className="h-4 w-4" />
+            </IconButton>
+          </header>
+
+          <div className="flex shrink-0 justify-end border-b border-app-border-subtle px-4 py-2">
+            <TransferSortControl value={sortOrder} onChange={setSortOrder} />
+          </div>
+
+          <div id="desktop-transfer-details" data-ui-motion className="ui-enter min-h-0 flex-1 overflow-y-auto">
+            {uploads.length > 0 && <TransferQueueSection direction="upload" items={sortedUploads} paused={pausedUploads} folders={folders} onPause={onPauseUploads} onResume={onResumeUploads} onCancelAll={onCancelUploads} onClear={onClearUploads} onPauseItem={onPauseUpload} onResumeItem={onResumeUpload} onRemoveItem={onRemoveUpload} onCancel={onCancelUpload} onRetry={onRetryUpload} onRetryFailed={onRetryFailedUploads} retryBusy={retryingFailedUploads} />}
+            {downloads.length > 0 && <TransferQueueSection direction="download" items={sortedDownloads} paused={pausedDownloads} folders={folders} onPause={onPauseDownloads} onResume={onResumeDownloads} onCancelAll={onCancelDownloads} onClear={onClearDownloads} onPauseItem={onPauseDownload} onResumeItem={onResumeDownload} onRemoveItem={onRemoveDownload} onCancel={onCancelDownload} onRetry={onRetryDownload} />}
+            {allComplete && (
+              <div className="flex items-center gap-3 border-t border-app-border-subtle px-4 py-3 text-sm" role="status">
+                <CheckCircle2 className="h-5 w-5 shrink-0 text-app-success" aria-hidden="true" />
+                <span className="font-medium text-app-text">{t('activity.status_completed')}</span>
+              </div>
+            )}
+          </div>
         </div>
       )}
     </aside>
